@@ -1,0 +1,603 @@
+{
+  "schema_version": 3,
+  "name:130d88a5-0dff-4112-b644-048ce4866d72|a47354a3-491d-4ea4-85b8-d8dd050fa6d3|__spoke__|0": {
+    "uuid": "cede72f3-e193-4436-9f72-516dffbfe327",
+    "x_mm": 68.160001,
+    "y_mm": 117.9325,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:130d88a5-0dff-4112-b644-048ce4866d72|a47354a3-491d-4ea4-85b8-d8dd050fa6d3|__spoke__|1": {
+    "uuid": "eb0eda96-9aca-4f7c-8ab5-2ea5832dcbf4",
+    "x_mm": 66.160001,
+    "y_mm": 117.9325,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:ae4d2edb-9a9e-40e8-9cb5-1910c7ec0c93|efb89f36-5438-4d9b-a9bf-712fd3e52235|__spoke__|0": {
+    "uuid": "709307bb-7281-44fd-a656-065b9e76b60b",
+    "x_mm": 86.35,
+    "y_mm": 98.975,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:ae4d2edb-9a9e-40e8-9cb5-1910c7ec0c93|efb89f36-5438-4d9b-a9bf-712fd3e52235|__spoke__|1": {
+    "uuid": "0651ca1a-3258-4245-94b9-e95368d95acf",
+    "x_mm": 84.35,
+    "y_mm": 98.975,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:035b9f5f-e6b3-4ec3-8e18-e7fd7ae5ccab|dc6c2997-c446-4b65-b756-a50bb962b814|__spoke__|0": {
+    "uuid": "3a082684-83a6-44bd-b814-377ffdc38f02",
+    "x_mm": 68.775,
+    "y_mm": 102.6,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:035b9f5f-e6b3-4ec3-8e18-e7fd7ae5ccab|dc6c2997-c446-4b65-b756-a50bb962b814|__spoke__|1": {
+    "uuid": "d1f6c889-05e3-4c18-9e20-3e67c26a8f59",
+    "x_mm": 65.150001,
+    "y_mm": 102.6,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:06ae9085-9dc3-4040-924f-5c1006e10dd3|7d02ab2b-765d-45af-990b-714e80c15295|__spoke__|0": {
+    "uuid": "6668b38b-90e9-41ee-a056-792ec4437c29",
+    "x_mm": 69.745001,
+    "y_mm": 98.339999,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:30103c65-67d9-4d6a-99e2-7747320396f2|6b457c5f-7a10-4e6c-90ae-c8d97c2dfdc7|__spoke__|0": {
+    "uuid": "b28dd142-fc0e-4503-abf1-a24804070658",
+    "x_mm": 81.3,
+    "y_mm": 128.6,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:30103c65-67d9-4d6a-99e2-7747320396f2|6b457c5f-7a10-4e6c-90ae-c8d97c2dfdc7|__spoke__|1": {
+    "uuid": "0dd348f6-4092-4d2b-9e43-bb7fcf79bdfc",
+    "x_mm": 76.8,
+    "y_mm": 127.3,
+    "net": "/MCU/BUZZER",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:93069df3-3632-4793-8f55-078c5e653bae|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|0": {
+    "uuid": "9fee655c-1d6a-418c-9d01-34539e535a19",
+    "x_mm": 105.105,
+    "y_mm": 108.08,
+    "net": "+5V",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:93069df3-3632-4793-8f55-078c5e653bae|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|1": {
+    "uuid": "ec52754f-65e8-4823-8fb2-83ddd323f653",
+    "x_mm": 103.085,
+    "y_mm": 102.75,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:d9b54770-6c33-441b-b8ad-5df72e0ed1f1|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|0": {
+    "uuid": "93bd8f74-ba4d-40fc-8d8e-6ee0611e4e40",
+    "x_mm": 105.105,
+    "y_mm": 101.08,
+    "net": "+5V",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:d9b54770-6c33-441b-b8ad-5df72e0ed1f1|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|1": {
+    "uuid": "b65b4722-3809-46b7-92e0-6a26e41cb169",
+    "x_mm": 103.085,
+    "y_mm": 95.75,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:99147f27-e941-483b-a2cd-00649abdda6c|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|0": {
+    "uuid": "7e8f871b-fd9f-4d6e-8d38-dd637e1a67cf",
+    "x_mm": 105.105,
+    "y_mm": 127.58,
+    "net": "+5V",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:99147f27-e941-483b-a2cd-00649abdda6c|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|1": {
+    "uuid": "3212f34a-0c7f-4dc0-ba0c-a12cee08531b",
+    "x_mm": 103.085,
+    "y_mm": 122.25,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:5f951a29-5c29-4cee-880c-3a7b3e68400d|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|0": {
+    "uuid": "d14a73ec-7820-4a22-8427-62b22b5d3c82",
+    "x_mm": 105.105,
+    "y_mm": 121.08,
+    "net": "+5V",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:5f951a29-5c29-4cee-880c-3a7b3e68400d|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|1": {
+    "uuid": "397fff88-be50-4a6a-88d6-59158a06bf79",
+    "x_mm": 103.085,
+    "y_mm": 115.75,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:0f949101-387f-4221-8eb6-824e6f4da12c|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|0": {
+    "uuid": "ba2a09ce-049f-4d54-93a2-48b47af6ac8c",
+    "x_mm": 105.105,
+    "y_mm": 114.58,
+    "net": "+5V",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:0f949101-387f-4221-8eb6-824e6f4da12c|0f9fa48b-ea64-481c-a037-231fef8b8656|__spoke__|1": {
+    "uuid": "2a793a98-23d4-452b-970f-171b5475d2e0",
+    "x_mm": 103.085,
+    "y_mm": 109.25,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:9d81e66a-ef50-4601-bc9d-0d8d3a91005b|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|0": {
+    "uuid": "669493d8-82e1-4f5f-b3e4-79585a92ba47",
+    "x_mm": 68.410777,
+    "y_mm": 114.448642,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:9d81e66a-ef50-4601-bc9d-0d8d3a91005b|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|1": {
+    "uuid": "9a000064-4812-4c57-b49c-94f7d3558b2e",
+    "x_mm": 65.035777,
+    "y_mm": 112.948643,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:9d81e66a-ef50-4601-bc9d-0d8d3a91005b|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|2": {
+    "uuid": "e6031d65-28cb-4152-840e-5b25df0eccbc",
+    "x_mm": 73.935779,
+    "y_mm": 112.948643,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:df5564be-4a59-45ac-ae58-4b0e4f0a1593|0963d354-d979-4bf3-bfb4-158a8b129e8c|__spoke__|0": {
+    "uuid": "f7eada15-14fb-40c5-9667-c4d7d84448d3",
+    "x_mm": 77.85,
+    "y_mm": 122.558405,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:df5564be-4a59-45ac-ae58-4b0e4f0a1593|0963d354-d979-4bf3-bfb4-158a8b129e8c|__spoke__|1": {
+    "uuid": "ce21ac4a-e573-4d59-837e-7ed5d55e454a",
+    "x_mm": 77.85,
+    "y_mm": 113.658405,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:df5564be-4a59-45ac-ae58-4b0e4f0a1593|0963d354-d979-4bf3-bfb4-158a8b129e8c|__spoke__|2": {
+    "uuid": "4fc3020b-2f02-4949-822d-832159c16831",
+    "x_mm": 76.35,
+    "y_mm": 119.183405,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:df5564be-4a59-45ac-ae58-4b0e4f0a1593|0963d354-d979-4bf3-bfb4-158a8b129e8c|__spoke__|3": {
+    "uuid": "6c36814c-3bd3-4b32-84c6-c29c1b3aaa99",
+    "x_mm": 79.349999,
+    "y_mm": 119.183405,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:4ed5050b-3b7e-416b-88a8-5701fac8ed5e|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|0": {
+    "uuid": "f3aeac1d-da50-41a7-8a8d-f7c5b80821ab",
+    "x_mm": 82.783223,
+    "y_mm": 107.050357,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:4ed5050b-3b7e-416b-88a8-5701fac8ed5e|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|1": {
+    "uuid": "a1f76957-204c-462b-a521-1a5461381363",
+    "x_mm": 86.158223,
+    "y_mm": 108.550357,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:4ed5050b-3b7e-416b-88a8-5701fac8ed5e|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|2": {
+    "uuid": "6f5f01a9-1786-4b65-87cd-aadc66284ca0",
+    "x_mm": 77.258222,
+    "y_mm": 108.550357,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:848ed740-f58f-46fb-98f4-c963bfbb6efc|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|0": {
+    "uuid": "02d79712-e7bc-4274-bf3b-b69e63509a01",
+    "x_mm": 67.410777,
+    "y_mm": 110.448642,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:848ed740-f58f-46fb-98f4-c963bfbb6efc|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|1": {
+    "uuid": "16551808-c4e9-4e60-91ee-4a5d8d0880a7",
+    "x_mm": 64.035777,
+    "y_mm": 108.948643,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:848ed740-f58f-46fb-98f4-c963bfbb6efc|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|2": {
+    "uuid": "532c6497-51c1-4fe8-b279-7e7cf249bf04",
+    "x_mm": 72.935779,
+    "y_mm": 108.948643,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:c3a62de1-58c1-4822-bf5c-03d5e1f074ca|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|0": {
+    "uuid": "a6c88bf4-e3f9-4f3a-83b4-762c0d360520",
+    "x_mm": 73.351358,
+    "y_mm": 103.310777,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:c3a62de1-58c1-4822-bf5c-03d5e1f074ca|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|1": {
+    "uuid": "9c2d040b-9a04-4ede-a2c1-51c8ba387e8e",
+    "x_mm": 74.851357,
+    "y_mm": 99.935777,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:c3a62de1-58c1-4822-bf5c-03d5e1f074ca|69b93432-2429-4f42-aebd-bb34a0e39e68|__spoke__|2": {
+    "uuid": "a5d2f595-5fbc-4360-ad2e-5f92e6bbb727",
+    "x_mm": 74.851357,
+    "y_mm": 108.835778,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|0": {
+    "uuid": "b98c1111-f668-472e-8aec-500c1a821112",
+    "x_mm": 77.385,
+    "y_mm": 84.5,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|1": {
+    "uuid": "8d1c2574-4fc2-4fd4-8e96-1f4083f52bb8",
+    "x_mm": 76.595,
+    "y_mm": 86.5,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|2": {
+    "uuid": "01066439-fae2-4247-8e61-f8117718f24b",
+    "x_mm": 90.9875,
+    "y_mm": 88.15,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|3": {
+    "uuid": "c1641f0a-918b-4aff-8650-434da055285c",
+    "x_mm": 86.9475,
+    "y_mm": 90.15,
+    "net": "/MCU/HEATER_LED_01",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|4": {
+    "uuid": "071cdced-6eb9-499f-9d93-8d650a612180",
+    "x_mm": 84.4075,
+    "y_mm": 90.15,
+    "net": "/MCU/HEATER_LED_02",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|5": {
+    "uuid": "d9f3f847-a948-4e5c-a345-02fe50a46bd8",
+    "x_mm": 88.1,
+    "y_mm": 77.887499,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|6": {
+    "uuid": "1912e1ff-3d83-4219-ac15-4214f30638f9",
+    "x_mm": 81.86,
+    "y_mm": 90.15,
+    "net": "/MCU/BUZZER_LED",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|7": {
+    "uuid": "7a75ec0e-2cfa-44ec-9a5b-a59454101c8d",
+    "x_mm": 83.1,
+    "y_mm": 77.887499,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|8": {
+    "uuid": "f185eedd-5d32-4c3f-93a5-7a7c84abfabc",
+    "x_mm": 81.39,
+    "y_mm": 91.85,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|9": {
+    "uuid": "b8204f8d-dcba-4933-9508-07a9c0ba4a37",
+    "x_mm": 88.49,
+    "y_mm": 91.86,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|10": {
+    "uuid": "279ea5d1-503b-49a7-98aa-e334e7abc9ba",
+    "x_mm": 86.74,
+    "y_mm": 91.85,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|11": {
+    "uuid": "7f720d15-05e3-4d7c-b463-99aeb8ecd53e",
+    "x_mm": 86.9475,
+    "y_mm": 85.675,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|12": {
+    "uuid": "13c09265-8eec-44b6-91df-2bf5c5c070dc",
+    "x_mm": 84.4075,
+    "y_mm": 85.675,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:77198b18-b31e-4ffb-bdba-ff921eb562c1|951371f8-956a-41d2-bde3-15da47de51cd|__spoke__|13": {
+    "uuid": "9ae6edc7-bfb6-43c3-a2e4-b174526a72d4",
+    "x_mm": 79.82,
+    "y_mm": 88.15,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|0": {
+    "uuid": "57e75518-15c4-4c1f-9b5c-751b24f509f0",
+    "x_mm": 97.725,
+    "y_mm": 79.68,
+    "net": "+3V3_STM32",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|1": {
+    "uuid": "fc10d26e-944f-4759-99ea-4a5dbf51f408",
+    "x_mm": 99.34,
+    "y_mm": 77.245,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|2": {
+    "uuid": "4b3c5651-6f81-48f5-a7ac-7b4b28e776fb",
+    "x_mm": 101.33,
+    "y_mm": 76.455,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|3": {
+    "uuid": "e1d814f9-02d3-425a-b644-d77e0410d5dc",
+    "x_mm": 106.7025,
+    "y_mm": 89.8,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|4": {
+    "uuid": "fa151ae9-2fd7-4c50-ab0a-42e57032e9c0",
+    "x_mm": 106.7025,
+    "y_mm": 82.2,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|5": {
+    "uuid": "a570ffce-d7d2-4b0b-8805-a942fac48e80",
+    "x_mm": 95.725,
+    "y_mm": 89.61,
+    "net": "GND",
+    "drill_mm": 0.4,
+    "diameter_mm": 0.8
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|6": {
+    "uuid": "8bb38c16-718a-45e0-9f5e-464c70b23906",
+    "x_mm": 95.725,
+    "y_mm": 87.07,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|7": {
+    "uuid": "156381c5-5572-4f22-975b-d96ceb974741",
+    "x_mm": 108.2125,
+    "y_mm": 86.0,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|8": {
+    "uuid": "a726e2c1-2952-406f-b1c4-c4fce187d2f8",
+    "x_mm": 100.2,
+    "y_mm": 84.53,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|9": {
+    "uuid": "5874675d-b04a-4bb2-a5b5-6389909913df",
+    "x_mm": 100.2,
+    "y_mm": 87.07,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|10": {
+    "uuid": "d96a2fa1-a617-45d8-b45a-4921d850ee15",
+    "x_mm": 93.9,
+    "y_mm": 85.725,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "name:dd6e59fc-b06f-4734-9fc9-ffc24bc809fc|50660b7f-0335-40a0-816b-ddc2d9581edb|__spoke__|11": {
+    "uuid": "998606d9-ecd9-4198-af1c-cf391aae1546",
+    "x_mm": 93.94,
+    "y_mm": 83.185,
+    "net": "GND",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:edcdd973-48c0-4a2e-baef-f31c388ca327|edcdd973-48c0-4a2e-baef-f31c388ca327|__spoke__|0": {
+    "uuid": "eb0f1a35-a0db-46aa-8be7-e877a5f1b83b",
+    "x_mm": 74.77,
+    "y_mm": 118.049999,
+    "net": "/MCU/MAX_SCK",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:11410048-877c-46c4-951b-edb7dadc04fc|11410048-877c-46c4-951b-edb7dadc04fc|__spoke__|0": {
+    "uuid": "62adce71-5f4b-4d50-9265-c07a533bf373",
+    "x_mm": 73.395,
+    "y_mm": 118.185999,
+    "net": "/MCU/MAX_CS_01",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:42d1826c-e1a8-4e21-8462-99fd37e8fbee|42d1826c-e1a8-4e21-8462-99fd37e8fbee|__spoke__|0": {
+    "uuid": "03ea6d73-eb54-4bf0-ad22-efaea02489ad",
+    "x_mm": 75.55,
+    "y_mm": 117.539999,
+    "net": "/MCU/MAX_MISO",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:6cf857b1-268c-4d4c-8797-edcfd0598523|6cf857b1-268c-4d4c-8797-edcfd0598523|__spoke__|0": {
+    "uuid": "758bc761-5f5a-4e4e-aba8-8739d5eca4bb",
+    "x_mm": 85.9,
+    "y_mm": 115.67,
+    "net": "/MCU/HEATER_LED_01",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:b19e38ff-efed-4103-8721-314f2d850bf3|b19e38ff-efed-4103-8721-314f2d850bf3|__spoke__|0": {
+    "uuid": "ee1046db-ba56-47f8-930a-7b3cffa54ace",
+    "x_mm": 85.52,
+    "y_mm": 114.6,
+    "net": "/MCU/HEATER_LED_02",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:87ab36c4-5439-468d-9ae0-627491902c1a|87ab36c4-5439-468d-9ae0-627491902c1a|__spoke__|0": {
+    "uuid": "78805fe3-efb5-4e12-ac62-376682493d71",
+    "x_mm": 88.96,
+    "y_mm": 108.28,
+    "net": "/MCU/SWDIO",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:e0e69094-6b8a-4eaa-903c-f7cbe0f27e1f|e0e69094-6b8a-4eaa-903c-f7cbe0f27e1f|__spoke__|0": {
+    "uuid": "be3e8e9d-8cd5-4bea-b542-525c3f5639ed",
+    "x_mm": 88.92,
+    "y_mm": 106.12,
+    "net": "/MCU/SWCLK",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:8684cc96-306f-45cc-b765-f36d665fa5e8|8684cc96-306f-45cc-b765-f36d665fa5e8|__spoke__|0": {
+    "uuid": "18f06ea2-7ccf-4a25-8201-22da3f55f841",
+    "x_mm": 84.7918,
+    "y_mm": 110.9553,
+    "net": "/MCU/NRST",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:8684cc96-306f-45cc-b765-f36d665fa5e8|8684cc96-306f-45cc-b765-f36d665fa5e8|__spoke__|1": {
+    "uuid": "c17645ae-5eff-4a6c-a38f-c7dd9bb89212",
+    "x_mm": 74.5448,
+    "y_mm": 110.9548,
+    "net": "/MCU/NRST",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:8684cc96-306f-45cc-b765-f36d665fa5e8|8684cc96-306f-45cc-b765-f36d665fa5e8|__spoke__|2": {
+    "uuid": "f1728966-6b8c-4e5d-9e81-45cefc257bd9",
+    "x_mm": 72.6,
+    "y_mm": 98.62,
+    "net": "/MCU/NRST",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:0ec1c37f-670d-4734-9347-f89e0ca1efef|0ec1c37f-670d-4734-9347-f89e0ca1efef|__spoke__|0": {
+    "uuid": "9b65e40f-2eb9-4283-90bb-ef77507f6eb5",
+    "x_mm": 87.28,
+    "y_mm": 132.800001,
+    "net": "/MCU/MAX_CS_02",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:0ec1c37f-670d-4734-9347-f89e0ca1efef|0ec1c37f-670d-4734-9347-f89e0ca1efef|__spoke__|1": {
+    "uuid": "1579fba6-9ab6-420c-bcc3-ef64f22c74ee",
+    "x_mm": 73.995,
+    "y_mm": 119.685,
+    "net": "/MCU/MAX_CS_02",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:fe2a2d51-4bd8-4feb-a866-2209dc0b6998|fe2a2d51-4bd8-4feb-a866-2209dc0b6998|__spoke__|0": {
+    "uuid": "b1bce4ca-42ab-4781-8367-3dbd05ebf25e",
+    "x_mm": 80.14,
+    "y_mm": 115.33,
+    "net": "/MCU/BUZZER",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  },
+  "net:48564dd8-84ef-4000-8d55-e54d73dd7f3b|48564dd8-84ef-4000-8d55-e54d73dd7f3b|__spoke__|0": {
+    "uuid": "5c8a5262-969b-4f5e-abc2-2be471be0797",
+    "x_mm": 84.4843,
+    "y_mm": 114.3899,
+    "net": "/MCU/BUZZER_LED",
+    "drill_mm": 0.3,
+    "diameter_mm": 0.6
+  }
+}
