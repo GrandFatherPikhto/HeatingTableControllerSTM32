@@ -1,5 +1,6 @@
 #include "controller.h"
 #include "stm32f1xx_hal.h"
+#include <string.h>
 
 #define HEATER_PINS (GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11)
 #ifndef LCD_ADDRESS_7BIT
@@ -12,6 +13,12 @@ static const uint16_t output[HEATER_COUNT] = {
 };
 static SPI_HandleTypeDef spi = { .Instance = SPI1 };
 static I2C_HandleTypeDef i2c = { .Instance = I2C1 };
+static UART_HandleTypeDef uart = { .Instance = USART1 };
+static uint8_t serial_buffer[384];
+static bool uart_ready;
+static uint8_t rx_byte;
+static volatile uint8_t rx_buffer[128];
+static volatile unsigned rx_head, rx_tail;
 static bool spi_ready;
 
 static void gpio_init(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull)
@@ -25,6 +32,29 @@ static void gpio_init(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t
 void SysTick_Handler(void)
 {
     HAL_IncTick();
+}
+
+void USART1_IRQHandler(void)
+{
+    HAL_UART_IRQHandler(&uart);
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *handle)
+{
+    if (handle != &uart) return;
+    unsigned next = (rx_head + 1) % sizeof rx_buffer;
+    if (next != rx_tail) {
+        rx_buffer[rx_head] = rx_byte;
+        rx_head = next;
+    }
+    HAL_UART_Receive_IT(&uart, &rx_byte, 1);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *handle)
+{
+    if (handle != &uart) return;
+    /* ORE ends the active receive operation; a damaged frame fails its CRC. */
+    HAL_UART_Receive_IT(&uart, &rx_byte, 1);
 }
 
 static void clock_init(void)
@@ -60,12 +90,29 @@ void board_init(void)
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_SPI1_CLK_ENABLE();
     __HAL_RCC_I2C1_CLK_ENABLE();
+    __HAL_RCC_USART1_CLK_ENABLE();
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3 | GPIO_PIN_4, GPIO_PIN_SET);
     gpio_init(GPIOA, GPIO_PIN_3 | GPIO_PIN_4, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL);
     gpio_init(GPIOA, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_6,
               GPIO_MODE_INPUT, GPIO_PULLUP);
     gpio_init(GPIOA, GPIO_PIN_5, GPIO_MODE_AF_PP, GPIO_NOPULL);
     gpio_init(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_OD, GPIO_NOPULL);
+    /* J3.2 = PA9 / USART1_TX, J3.4 = PA10 / USART1_RX. */
+    gpio_init(GPIOA, GPIO_PIN_9, GPIO_MODE_AF_PP, GPIO_NOPULL);
+    gpio_init(GPIOA, GPIO_PIN_10, GPIO_MODE_INPUT, GPIO_PULLUP);
+
+    uart.Init = (UART_InitTypeDef) {
+        .BaudRate = 115200, .WordLength = UART_WORDLENGTH_8B,
+        .StopBits = UART_STOPBITS_1, .Parity = UART_PARITY_NONE,
+        .Mode = UART_MODE_TX_RX, .HwFlowCtl = UART_HWCONTROL_NONE,
+        .OverSampling = UART_OVERSAMPLING_16
+    };
+    uart_ready = HAL_UART_Init(&uart) == HAL_OK;
+    if (uart_ready) {
+        HAL_NVIC_SetPriority(USART1_IRQn, 3, 0);
+        HAL_NVIC_EnableIRQ(USART1_IRQn);
+        HAL_UART_Receive_IT(&uart, &rx_byte, 1);
+    }
 
     spi.Init = (SPI_InitTypeDef) {
         .Mode = SPI_MODE_MASTER, .Direction = SPI_DIRECTION_2LINES,
@@ -100,6 +147,25 @@ void heater_write(unsigned channel, bool on)
 void buzzer_write(bool on)
 {
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12 | GPIO_PIN_13, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+bool serial_write(const char *data, unsigned length)
+{
+    if (!uart_ready || length == 0 || length > sizeof serial_buffer
+        || uart.gState != HAL_UART_STATE_READY) {
+        return false;
+    }
+    /* The interrupt must keep reading stable storage after this call returns. */
+    memcpy(serial_buffer, data, length);
+    return HAL_UART_Transmit_IT(&uart, serial_buffer, (uint16_t)length) == HAL_OK;
+}
+
+int serial_read(void)
+{
+    if (rx_tail == rx_head) return -1;
+    int byte = rx_buffer[rx_tail];
+    rx_tail = (rx_tail + 1) % sizeof rx_buffer;
+    return byte;
 }
 
 int temperature_read(unsigned channel)

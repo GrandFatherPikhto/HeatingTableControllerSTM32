@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "channels": [
+    {
+      "channel": 1,
+      "lead_s": 97
+    }
+  ],
+  "analysis": {
+    "complete": true,
+    "source_csv": "logs/inertia-04.csv",
+    "method": "observed rise after cutoff / rate at cutoff",
+    "note": "Начальная оценка для повторного опыта при той же нагрузке. Предполагается, что выход OFF действительно снимает питание.",
+    "events": [
+      {
+        "channel": 1,
+        "csv_line": 808,
+        "cutoff_uptime_ms": 217819,
+        "cutoff_c": 100.0,
+        "target_c": 100.0,
+        "observed_peak_c": 167.5,
+        "rise_after_cutoff_c": 67.5,
+        "seconds_to_observed_peak": 195.25,
+        "observed_after_cutoff_s": 781.25,
+        "peak_confirmed": true,
+        "rate_at_cutoff_c_per_s": 0.7026132404181185,
+        "thermostat_cutoff": true
+      }
+    ]
+  }
+}

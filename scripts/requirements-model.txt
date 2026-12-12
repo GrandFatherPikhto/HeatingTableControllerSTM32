@@ -1,0 +1,2 @@
+# Зависимости модели объявлены в pyproject.toml (extra "model"). Запускай из корня проекта.
+-e ./scripts[model]

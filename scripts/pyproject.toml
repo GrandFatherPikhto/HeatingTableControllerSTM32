@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heating-table-tools"
+version = "0.1.0"
+description = "UART telemetry, settings exchange and thermal model tools for the STM32 heating-table controller"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyserial>=3.5,<4",
+    "tomlkit>=0.13,<1",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PyQt6>=6.6,<7",
+    "pyqtgraph>=0.13,<1",
+]
+model = [
+    "numpy>=1.26,<3",
+    "scipy>=1.11,<2",
+    "matplotlib>=3.8,<4",
+]
+
+[project.scripts]
+heating-reader = "read_telemetry:main"
+heating-gui = "gui.__main__:main"
+
+[tool.setuptools]
+packages = ["gui"]
+py-modules = ["controller_link", "heater_model", "profile_io", "read_telemetry"]

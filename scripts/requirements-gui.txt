@@ -1,0 +1,2 @@
+# Зависимости GUI объявлены в pyproject.toml (extra "gui"). Запускай из корня проекта.
+-e ./scripts[gui]

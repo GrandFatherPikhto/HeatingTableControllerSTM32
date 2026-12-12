@@ -5,18 +5,24 @@
 
 enum { SAMPLE_MS = 250, HYSTERESIS_QUARTERS = 8, LCD_COLUMNS = 16 };
 enum { MENU_BEEP_MS = 35, START_BEEP_MS = 120, STOP_BEEP_MS = 650 };
-typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT } Screen;
+typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT, DATA_EDIT } Screen;
 typedef enum { NO_CLICK, SHORT_CLICK, LONG_CLICK } Click;
 typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT } Fault;
 
 static HeaterSettings settings[HEATER_COUNT];
 static int temperature[HEATER_COUNT] = { -1, -1 };
+static int32_t filtered_temperature[HEATER_COUNT];
+static int32_t temperature_rate[HEATER_COUNT]; /* Quarter-degrees/second, scaled by 1000. */
+static uint32_t trend_sample_ms[HEATER_COUNT];
+static bool trend_ready[HEATER_COUNT];
 static bool energized[HEATER_COUNT];
 static bool expired[HEATER_COUNT];
 static bool running;
 static bool completed;
 static bool lcd_ok;
 static bool sound;
+static bool data_output;
+static bool telemetry_header = true;
 static uint64_t elapsed_ms;
 static Fault fault;
 static unsigned fault_channel;
@@ -27,6 +33,8 @@ static unsigned option;
 static int draft;
 static char desired[2][LCD_COLUMNS + 1];
 static char displayed[2][LCD_COLUMNS];
+static char command_reply[160];
+static unsigned reply_length;
 
 static int encoder_step(uint32_t pins)
 {
@@ -168,12 +176,199 @@ static void regulate(void)
         active = true;
         int target = settings[i].degrees * 4;
         int threshold = energized[i] ? target : target - HYSTERESIS_QUARTERS + 1;
-        set_output(i, temperature[i] < threshold);
+        int predicted = temperature[i];
+        if (temperature_rate[i] > 0) {
+            predicted += (int32_t)((int64_t)temperature_rate[i] * settings[i].lead_seconds / 1000);
+        }
+        set_output(i, predicted < threshold);
     }
     if (just_expired) beep(STOP_BEEP_MS);
     if (!active) {
         completed = true;
         stop();
+    }
+}
+
+static void update_trend(unsigned i, uint32_t now)
+{
+    uint32_t delta = now - trend_sample_ms[i];
+    trend_sample_ms[i] = now;
+    if (temperature[i] < 0) {
+        trend_ready[i] = false;
+        temperature_rate[i] = 0;
+        return;
+    }
+    int32_t value = temperature[i] * 1000;
+    if (!trend_ready[i] || delta > 1000) {
+        filtered_temperature[i] = value;
+        temperature_rate[i] = 0;
+        trend_ready[i] = true;
+        return;
+    }
+    /* A ten-second low-pass suppresses the MAX6675's 0.25 C quantisation noise. */
+    filtered_temperature[i] += (int32_t)(
+        (int64_t)(value - filtered_temperature[i]) * delta / (10000 + delta));
+    temperature_rate[i] = (value - filtered_temperature[i]) / 10;
+}
+
+static uint16_t command_crc(const char *text)
+{
+    uint16_t crc = 0xFFFF;
+    while (*text) {
+        crc ^= (uint8_t)*text++;
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xA001 : 0);
+        }
+    }
+    return crc;
+}
+
+static bool command_number(const char **cursor, unsigned limit, unsigned *value)
+{
+    const char *p = *cursor;
+    if (*p == ' ') ++p;
+    if (*p < '0' || *p > '9') return false;
+    unsigned result = 0;
+    do {
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (digit > limit || result > (limit - digit) / 10) return false;
+        result = result * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    if (*p != '\0' && *p != ' ') return false;
+    *cursor = p;
+    *value = result;
+    return true;
+}
+
+static void command_error(unsigned id, const char *reason)
+{
+    reply_length = (unsigned)snprintf(command_reply, sizeof command_reply,
+                                     "HT1 ERR %u %s\r\n", id, reason);
+}
+
+static void handle_command(char *line)
+{
+    bool get = strncmp(line, "HT1 GET ", 8) == 0;
+    if (!get && strncmp(line, "HT1 SET ", 8) != 0) return;
+    const char *cursor = line + 8;
+    unsigned id = 0, crc;
+    if (!command_number(&cursor, 65535, &id)) {
+        command_error(0, "FORMAT");
+        return;
+    }
+    char *separator = strrchr(line, ' ');
+    if (separator == NULL || separator < cursor) {
+        command_error(id, "FORMAT");
+        return;
+    }
+    const char *crc_text = separator + 1;
+    if (!command_number(&crc_text, 65535, &crc) || *crc_text != '\0') {
+        command_error(id, "FORMAT");
+        return;
+    }
+    *separator = '\0';
+    if (command_crc(line) != crc) {
+        command_error(id, "CRC");
+        return;
+    }
+    if (get) {
+        if (*cursor != '\0') {
+            command_error(id, "FORMAT");
+            return;
+        }
+        reply_length = (unsigned)snprintf(command_reply, sizeof command_reply,
+            "HT1 CONFIG %u %u %u %u %u %u %u %u %u %u %u\r\n", id,
+            (unsigned)settings[0].enabled, (unsigned)settings[0].minutes,
+            (unsigned)settings[0].degrees, (unsigned)settings[0].lead_seconds,
+            (unsigned)settings[1].enabled, (unsigned)settings[1].minutes,
+            (unsigned)settings[1].degrees, (unsigned)settings[1].lead_seconds,
+            (unsigned)sound, (unsigned)data_output);
+        return;
+    }
+    static const unsigned limits[] = {
+        1, MAX_MINUTES, MAX_TARGET, MAX_LEAD_SECONDS,
+        1, MAX_MINUTES, MAX_TARGET, MAX_LEAD_SECONDS, 1, 1
+    };
+    unsigned values[10];
+    for (unsigned i = 0; i < 10; ++i) {
+        if (!command_number(&cursor, limits[i], &values[i])) {
+            command_error(id, "RANGE");
+            return;
+        }
+    }
+    if (*cursor != '\0' || values[2] < MIN_TARGET || values[6] < MIN_TARGET) {
+        command_error(id, "RANGE");
+        return;
+    }
+    if (running) {
+        command_error(id, "BUSY");
+        return;
+    }
+    if (!lcd_ok || fault != NO_FAULT) {
+        command_error(id, "STATE");
+        return;
+    }
+    HeaterSettings candidate[HEATER_COUNT];
+    for (unsigned i = 0; i < HEATER_COUNT; ++i) {
+        candidate[i] = (HeaterSettings){ values[4 * i], values[4 * i + 1],
+                                        values[4 * i + 2], values[4 * i + 3] };
+    }
+    bool candidate_sound = values[8], candidate_data = values[9];
+    bool changed = memcmp(candidate, settings, sizeof candidate) != 0
+        || candidate_sound != sound || candidate_data != data_output;
+    if (changed && !settings_save(candidate, candidate_sound, candidate_data)) {
+        trip(FLASH_FAULT, HEATER_COUNT);
+        command_error(id, "FLASH");
+        return;
+    }
+    memcpy(settings, candidate, sizeof settings);
+    sound = candidate_sound;
+    data_output = candidate_data;
+    telemetry_header = true;
+    if (!sound) {
+        buzzer_write(false);
+        beep_duration = 0;
+    }
+    screen = HOME;
+    selection = 0;
+    reply_length = (unsigned)snprintf(command_reply, sizeof command_reply, "HT1 OK %u\r\n", id);
+}
+
+static void process_serial(void)
+{
+    static char line[192];
+    static unsigned used;
+    static bool discard;
+    if (reply_length) {
+        if (serial_write(command_reply, reply_length)) reply_length = 0;
+        return;
+    }
+    /* Bound processing time even if the sender continuously floods RX. */
+    for (unsigned budget = 0; budget < 32; ++budget) {
+        int byte = serial_read();
+        if (byte < 0) break;
+        if (byte == '\n') {
+            if (!discard) {
+                line[used] = '\0';
+                handle_command(line);
+                if (reply_length >= 2) {
+                    reply_length -= 2; /* Replace CRLF with CRC and CRLF. */
+                    command_reply[reply_length] = '\0';
+                    unsigned crc = command_crc(command_reply);
+                    reply_length += (unsigned)snprintf(command_reply + reply_length,
+                        sizeof command_reply - reply_length, " %u\r\n", crc);
+                }
+            }
+            used = 0;
+            discard = false;
+            if (reply_length) break;
+        } else if (byte != '\r' && !discard) {
+            if (byte < 32 || byte > 126 || used + 1 >= sizeof line) {
+                discard = true;
+            } else {
+                line[used++] = (char)byte;
+            }
+        }
     }
 }
 
@@ -188,7 +383,8 @@ static int setting_value(void)
     switch (option) {
     case 0: return config->enabled;
     case 1: return config->minutes;
-    default: return config->degrees;
+    case 2: return config->degrees;
+    default: return config->lead_seconds;
     }
 }
 
@@ -200,9 +396,10 @@ static void save_edit(void)
     switch (option) {
     case 0: candidate[channel].enabled = draft; break;
     case 1: candidate[channel].minutes = draft; break;
-    default: candidate[channel].degrees = draft; break;
+    case 2: candidate[channel].degrees = draft; break;
+    default: candidate[channel].lead_seconds = draft; break;
     }
-    if (settings_save(candidate, sound)) {
+    if (settings_save(candidate, sound, data_output)) {
         memcpy(settings, candidate, sizeof candidate);
     } else {
         trip(FLASH_FAULT, channel);
@@ -240,11 +437,11 @@ static void handle_input(int step, Click click)
         }
         break;
     case CHANNEL:
-        channel = wrap(channel, step, HEATER_COUNT + 1);
+        channel = wrap(channel, step, HEATER_COUNT + 2);
         if (click == SHORT_CLICK) {
-            if (channel == HEATER_COUNT) {
-                draft = sound;
-                screen = SOUND_EDIT;
+            if (channel >= HEATER_COUNT) {
+                draft = channel == HEATER_COUNT ? sound : data_output;
+                screen = channel == HEATER_COUNT ? SOUND_EDIT : DATA_EDIT;
             } else {
                 option = 0;
                 screen = OPTION;
@@ -253,7 +450,7 @@ static void handle_input(int step, Click click)
         if (click == LONG_CLICK) screen = HOME;
         break;
     case OPTION:
-        option = wrap(option, step, 3);
+        option = wrap(option, step, 4);
         if (click == SHORT_CLICK) {
             draft = setting_value();
             screen = EDIT;
@@ -267,6 +464,8 @@ static void handle_input(int step, Click click)
             draft += step;
         } else if (option == 2 && draft + step >= MIN_TARGET && draft + step <= MAX_TARGET) {
             draft += step;
+        } else if (option == 3 && draft + step >= 0 && draft + step <= MAX_LEAD_SECONDS) {
+            draft += step;
         }
         if (click == LONG_CLICK) {
             screen = OPTION;
@@ -274,13 +473,18 @@ static void handle_input(int step, Click click)
         }
         break;
     case SOUND_EDIT:
+    case DATA_EDIT: {
+        bool editing_data = screen == DATA_EDIT;
+        bool *value = editing_data ? &data_output : &sound;
         if (step) draft = !draft;
         if (click == LONG_CLICK) {
             screen = CHANNEL;
-            if (draft == sound) break;
-            if (settings_save(settings, draft)) {
-                sound = draft;
-                if (!sound) {
+            if (draft == *value) break;
+            if (settings_save(settings, editing_data ? sound : draft,
+                              editing_data ? draft : data_output)) {
+                *value = draft;
+                if (editing_data) telemetry_header = true;
+                if (!editing_data && !sound) {
                     buzzer_write(false);
                     beep_duration = 0;
                 }
@@ -290,11 +494,12 @@ static void handle_input(int step, Click click)
         }
         break;
     }
+    }
 }
 
 static void show_options(void)
 {
-    static const char *const label[] = { "Enable", "Time", "Temp" };
+    static const char *const label[] = { "Enable", "Time", "Temp", "Lead" };
     int value = screen == EDIT ? draft : setting_value();
     snprintf(desired[0], sizeof desired[0], "Heater %02u", channel + 1);
     char marker = screen == EDIT ? '*' : '>';
@@ -305,7 +510,7 @@ static void show_options(void)
         snprintf(desired[1], sizeof desired[1], "%cTime Inf", marker);
     } else {
         snprintf(desired[1], sizeof desired[1], "%c%s %d%s", marker, label[option],
-                 value, option == 1 ? " min" : " C");
+                 value, option == 1 ? " min" : option == 2 ? " C" : " s");
     }
 }
 
@@ -320,12 +525,14 @@ static void draw(uint32_t display_ms)
         } else {
             snprintf(desired[1], sizeof desired[1], "Click to ack");
         }
-    } else if (screen == CHANNEL || screen == SOUND_EDIT) {
+    } else if (screen == CHANNEL || screen == SOUND_EDIT || screen == DATA_EDIT) {
         snprintf(desired[0], sizeof desired[0], "Options");
-        if (channel == HEATER_COUNT) {
-            bool editing = screen == SOUND_EDIT;
-            snprintf(desired[1], sizeof desired[1], "%cSound %s",
-                     editing ? '*' : '>', (editing ? draft : sound) ? "On" : "Off");
+        if (channel >= HEATER_COUNT) {
+            bool editing = screen == SOUND_EDIT || screen == DATA_EDIT;
+            bool value = channel == HEATER_COUNT ? sound : data_output;
+            snprintf(desired[1], sizeof desired[1], "%c%s %s",
+                     editing ? '*' : '>', channel == HEATER_COUNT ? "Sound" : "Data output",
+                     (editing ? draft : value) ? "On" : "Off");
         } else {
             snprintf(desired[1], sizeof desired[1], ">Heater %02u", channel + 1);
         }
@@ -381,14 +588,62 @@ static bool refresh_lcd(void)
     return true;
 }
 
+static char *format_u64(uint64_t value, char buffer[21])
+{
+    /* Avoid long-long printf formats, which newlib-nano does not support. */
+    char *digit = buffer + 20;
+    *digit = '\0';
+    do {
+        *--digit = '0' + value % 10;
+        value /= 10;
+    } while (value);
+    return digit;
+}
+
+static void output_telemetry(uint64_t uptime_ms)
+{
+    if (!data_output) return;
+    static const char header[] =
+        "uptime_ms,run_ms,running,lcd_ok,fault,fault_channel,"
+        "h1_enabled,h1_target_c,h1_temp_c,h1_output,h1_done,"
+        "h2_enabled,h2_target_c,h2_temp_c,h2_output,h2_done\r\n";
+    char temperatures[HEATER_COUNT][16];
+    for (unsigned i = 0; i < HEATER_COUNT; ++i) {
+        temperatures[i][0] = '\0';
+        if (temperature[i] >= 0) {
+            unsigned quarters = (unsigned)temperature[i];
+            snprintf(temperatures[i], sizeof temperatures[i], "%u.%02u",
+                     quarters / 4, quarters % 4 * 25);
+        }
+    }
+
+    char uptime[21], elapsed[21];
+    char message[384];
+    int length = snprintf(message, sizeof message,
+        "%s%s,%s,%d,%d,%u,%u,%u,%u,%s,%d,%d,%u,%u,%s,%d,%d\r\n",
+        telemetry_header ? header : "", format_u64(uptime_ms, uptime),
+        format_u64(elapsed_ms, elapsed), running, lcd_ok, (unsigned)fault,
+        fault != NO_FAULT && fault_channel < HEATER_COUNT ? fault_channel + 1 : 0,
+        (unsigned)settings[0].enabled, (unsigned)settings[0].degrees,
+        temperatures[0], energized[0], expired[0],
+        (unsigned)settings[1].enabled, (unsigned)settings[1].degrees,
+        temperatures[1], energized[1], expired[1]);
+    /* Drop a sample if TX is busy; control and sensor polling never wait for USART. */
+    if (length > 0 && (unsigned)length < sizeof message
+        && serial_write(message, (unsigned)length)) {
+        telemetry_header = false;
+    }
+}
+
 int main(void)
 {
     board_init();
     watchdog_start();
-    settings_load(settings, &sound);
+    settings_load(settings, &sound, &data_output);
     lcd_ok = lcd_init();
 
     uint32_t previous = HAL_GetTick();
+    uint64_t uptime_ms = previous;
     uint32_t last_sample = previous;
     uint32_t last_draw = previous - 100;
     uint32_t display_ms = 0;
@@ -397,15 +652,19 @@ int main(void)
         update_buzzer(now);
         uint32_t delta = now - previous;
         previous = now;
+        uptime_ms += delta;
         display_ms = (display_ms + delta) % 20000;
         if (running) elapsed_ms += delta;
-        if (now - last_sample >= SAMPLE_MS) {
+        bool sampled = now - last_sample >= SAMPLE_MS;
+        if (sampled) {
             last_sample = now;
             for (unsigned i = 0; i < HEATER_COUNT; ++i) {
                 temperature[i] = temperature_read(i);
+                update_trend(i, now);
             }
         }
 
+        process_serial();
         if (lcd_ok) {
             uint32_t pins = GPIOA->IDR;
             int step = encoder_step(pins);
@@ -420,6 +679,7 @@ int main(void)
             lcd_ok = refresh_lcd();
             if (!lcd_ok) stop();
         }
+        if (sampled) output_telemetry(uptime_ms);
         watchdog_feed();
     }
 }
