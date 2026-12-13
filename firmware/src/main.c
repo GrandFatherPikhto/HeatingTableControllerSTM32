@@ -2,14 +2,17 @@
 #include "stm32f1xx_hal.h"
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
-enum { SAMPLE_MS = 250, HYSTERESIS_QUARTERS = 8, LCD_COLUMNS = 16 };
+enum { SAMPLE_MS = POWER_PACKET_MS, HYSTERESIS_QUARTERS = 8, LCD_COLUMNS = 16 };
 enum { MENU_BEEP_MS = 35, START_BEEP_MS = 120, STOP_BEEP_MS = 650 };
 typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT, DATA_EDIT } Screen;
 typedef enum { NO_CLICK, SHORT_CLICK, LONG_CLICK } Click;
-typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT } Fault;
+typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT, MODEL_FAULT } Fault;
 
 static HeaterSettings settings[HEATER_COUNT];
+static ThermalModel models[HEATER_COUNT];
+static ModelState model_states[HEATER_COUNT];
 static int temperature[HEATER_COUNT] = { -1, -1 };
 static int32_t filtered_temperature[HEATER_COUNT];
 static int32_t temperature_rate[HEATER_COUNT]; /* Quarter-degrees/second, scaled by 1000. */
@@ -114,6 +117,7 @@ static void stop(void)
     running = false;
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
         set_output(i, false);
+        model_control_reset(&model_states[i]);
     }
 }
 
@@ -143,10 +147,15 @@ static void start(void)
             trip(reason, i);
             return;
         }
+        if (!model_valid(&models[i]) || !model_target_valid(&models[i], settings[i].degrees)) {
+            trip(MODEL_FAULT, i);
+            return;
+        }
     }
     if (enabled) {
         elapsed_ms = 0;
         memset(expired, 0, sizeof expired);
+        for (unsigned i = 0; i < HEATER_COUNT; ++i) model_control_reset(&model_states[i]);
         completed = false;
         running = true;
         beep(START_BEEP_MS);
@@ -171,13 +180,21 @@ static void regulate(void)
         }
         if (expired[i]) {
             set_output(i, false);
+            model_control_reset(&model_states[i]);
             continue;
         }
         active = true;
         int target = settings[i].degrees * 4;
         int threshold = energized[i] ? target : target - HYSTERESIS_QUARTERS + 1;
         int predicted = temperature[i];
-        if (temperature_rate[i] > 0) {
+        if (models[i].enabled) {
+            if (!model_target_valid(&models[i], settings[i].degrees)) {
+                trip(MODEL_FAULT, i);
+                return;
+            }
+            set_output(i, model_power_output(&model_states[i], &models[i], settings[i].degrees, settings[i].pwm_period_s));
+            continue;
+        } else if (temperature_rate[i] > 0) {
             predicted += (int32_t)((int64_t)temperature_rate[i] * settings[i].lead_seconds / 1000);
         }
         set_output(i, predicted < threshold);
@@ -246,11 +263,37 @@ static void command_error(unsigned id, const char *reason)
                                      "HT1 ERR %u %s\r\n", id, reason);
 }
 
+static bool command_settings(const char **cursor, HeaterSettings *candidate,
+                             bool *candidate_sound, bool *candidate_data, bool extended)
+{
+    static const unsigned limits[] = { 1, MAX_MINUTES, MAX_TARGET, MAX_LEAD_SECONDS, MAX_PWM_PERIOD_S };
+    for (unsigned i = 0; i < HEATER_COUNT; ++i) {
+        unsigned values[5];
+        for (unsigned j = 0; j < (extended ? 5U : 4U); ++j) {
+            if (!command_number(cursor, limits[j], &values[j])) return false;
+        }
+        unsigned period = extended ? values[4] : settings[i].pwm_period_s;
+        if (values[2] < MIN_TARGET || period < 1) return false;
+        candidate[i] = (HeaterSettings){ values[0], values[1], values[2], values[3], period };
+    }
+    unsigned sound_value, data_value;
+    if (!command_number(cursor, 1, &sound_value) || !command_number(cursor, 1, &data_value)
+            || **cursor) return false;
+    *candidate_sound = sound_value;
+    *candidate_data = data_value;
+    return true;
+}
+
 static void handle_command(char *line)
 {
-    bool get = strncmp(line, "HT1 GET ", 8) == 0;
-    if (!get && strncmp(line, "HT1 SET ", 8) != 0) return;
-    const char *cursor = line + 8;
+    bool get2 = strncmp(line, "HT1 GET2 ", 9) == 0;
+    bool set2 = strncmp(line, "HT1 SET2 ", 9) == 0;
+    bool mset2 = strncmp(line, "HT1 MSET2 ", 10) == 0;
+    bool get = get2 || strncmp(line, "HT1 GET ", 8) == 0;
+    bool mget = strncmp(line, "HT1 MGET ", 9) == 0;
+    bool mset = mset2 || strncmp(line, "HT1 MSET ", 9) == 0;
+    if (!get && !set2 && !mget && !mset && strncmp(line, "HT1 SET ", 8) != 0) return;
+    const char *cursor = line + (mset2 ? 10 : mget || mset || get2 || set2 ? 9 : 8);
     unsigned id = 0, crc;
     if (!command_number(&cursor, 65535, &id)) {
         command_error(0, "FORMAT");
@@ -271,32 +314,93 @@ static void handle_command(char *line)
         command_error(id, "CRC");
         return;
     }
+    if (mget || mset) {
+        unsigned number;
+        if (!command_number(&cursor, HEATER_COUNT, &number) || !number) {
+            command_error(id, "RANGE");
+            return;
+        }
+        unsigned i = number - 1;
+        if (mget) {
+            if (*cursor) { command_error(id, "FORMAT"); return; }
+            const ThermalModel *m = &models[i];
+            reply_length = (unsigned)snprintf(command_reply, sizeof command_reply,
+                "HT1 MODEL %u %u %u %lu", id, number, m->enabled, (unsigned long)m->tag);
+            for (unsigned j = 0; j < MODEL_PARAMETERS; ++j) {
+                reply_length += (unsigned)snprintf(command_reply + reply_length,
+                    sizeof command_reply - reply_length, " %lu", (unsigned long)m->value[j]);
+            }
+            reply_length += (unsigned)snprintf(command_reply + reply_length,
+                                               sizeof command_reply - reply_length, "\r\n");
+            return;
+        }
+        ThermalModel candidate_models[HEATER_COUNT];
+        memcpy(candidate_models, models, sizeof candidate_models);
+        ThermalModel *m = &candidate_models[i];
+        unsigned value;
+        if (!command_number(&cursor, 1, &value)) { command_error(id, "RANGE"); return; }
+        m->enabled = (uint16_t)value;
+        if (!command_number(&cursor, UINT_MAX, &value)) { command_error(id, "RANGE"); return; }
+        m->tag = value;
+        for (unsigned j = 0; j < MODEL_PARAMETERS; ++j) {
+            if (!command_number(&cursor, UINT_MAX, &value)) { command_error(id, "RANGE"); return; }
+            m->value[j] = value;
+        }
+        HeaterSettings candidate[HEATER_COUNT];
+        bool candidate_sound, candidate_data;
+        if (!command_settings(&cursor, candidate, &candidate_sound, &candidate_data, mset2)) {
+            command_error(id, "RANGE"); return;
+        }
+        for (unsigned j = 0; j < HEATER_COUNT; ++j) {
+            if (!model_target_valid(&candidate_models[j], candidate[j].degrees)) {
+                command_error(id, "RANGE"); return;
+            }
+        }
+        if (*cursor || !model_valid(m)) {
+            command_error(id, "RANGE"); return;
+        }
+        if (running) { command_error(id, "BUSY"); return; }
+        if (!lcd_ok || fault != NO_FAULT) { command_error(id, "STATE"); return; }
+        bool changed = memcmp(candidate_models, models, sizeof models)
+            || memcmp(candidate, settings, sizeof settings)
+            || sound != candidate_sound || data_output != candidate_data;
+        if (changed && !settings_save(candidate, candidate_sound, candidate_data, candidate_models)) {
+            trip(FLASH_FAULT, i);
+            command_error(id, "FLASH"); return;
+        }
+        memcpy(settings, candidate, sizeof settings);
+        memcpy(models, candidate_models, sizeof models);
+        sound = candidate_sound;
+        data_output = candidate_data;
+        if (!sound) { buzzer_write(false); beep_duration = 0; }
+        telemetry_header = true;
+        screen = HOME;
+        selection = 0;
+        memset(&model_states[i], 0, sizeof model_states[i]);
+        reply_length = (unsigned)snprintf(command_reply, sizeof command_reply, "HT1 OK %u\r\n", id);
+        return;
+    }
     if (get) {
         if (*cursor != '\0') {
             command_error(id, "FORMAT");
             return;
         }
         reply_length = (unsigned)snprintf(command_reply, sizeof command_reply,
-            "HT1 CONFIG %u %u %u %u %u %u %u %u %u %u %u\r\n", id,
-            (unsigned)settings[0].enabled, (unsigned)settings[0].minutes,
-            (unsigned)settings[0].degrees, (unsigned)settings[0].lead_seconds,
-            (unsigned)settings[1].enabled, (unsigned)settings[1].minutes,
-            (unsigned)settings[1].degrees, (unsigned)settings[1].lead_seconds,
-            (unsigned)sound, (unsigned)data_output);
+            "HT1 %s %u", get2 ? "CONFIG2" : "CONFIG", id);
+        for (unsigned i = 0; i < HEATER_COUNT; ++i) {
+            reply_length += (unsigned)snprintf(command_reply + reply_length, sizeof command_reply - reply_length,
+                " %u %u %u %u", settings[i].enabled, settings[i].minutes,
+                settings[i].degrees, settings[i].lead_seconds);
+            if (get2) reply_length += (unsigned)snprintf(command_reply + reply_length,
+                sizeof command_reply - reply_length, " %u", settings[i].pwm_period_s);
+        }
+        reply_length += (unsigned)snprintf(command_reply + reply_length,
+            sizeof command_reply - reply_length, " %u %u\r\n", (unsigned)sound, (unsigned)data_output);
         return;
     }
-    static const unsigned limits[] = {
-        1, MAX_MINUTES, MAX_TARGET, MAX_LEAD_SECONDS,
-        1, MAX_MINUTES, MAX_TARGET, MAX_LEAD_SECONDS, 1, 1
-    };
-    unsigned values[10];
-    for (unsigned i = 0; i < 10; ++i) {
-        if (!command_number(&cursor, limits[i], &values[i])) {
-            command_error(id, "RANGE");
-            return;
-        }
-    }
-    if (*cursor != '\0' || values[2] < MIN_TARGET || values[6] < MIN_TARGET) {
+    HeaterSettings candidate[HEATER_COUNT];
+    bool candidate_sound, candidate_data;
+    if (!command_settings(&cursor, candidate, &candidate_sound, &candidate_data, set2)) {
         command_error(id, "RANGE");
         return;
     }
@@ -308,15 +412,14 @@ static void handle_command(char *line)
         command_error(id, "STATE");
         return;
     }
-    HeaterSettings candidate[HEATER_COUNT];
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
-        candidate[i] = (HeaterSettings){ values[4 * i], values[4 * i + 1],
-                                        values[4 * i + 2], values[4 * i + 3] };
+        if (!model_target_valid(&models[i], candidate[i].degrees)) {
+            command_error(id, "RANGE"); return;
+        }
     }
-    bool candidate_sound = values[8], candidate_data = values[9];
     bool changed = memcmp(candidate, settings, sizeof candidate) != 0
         || candidate_sound != sound || candidate_data != data_output;
-    if (changed && !settings_save(candidate, candidate_sound, candidate_data)) {
+    if (changed && !settings_save(candidate, candidate_sound, candidate_data, models)) {
         trip(FLASH_FAULT, HEATER_COUNT);
         command_error(id, "FLASH");
         return;
@@ -384,22 +487,39 @@ static int setting_value(void)
     case 0: return config->enabled;
     case 1: return config->minutes;
     case 2: return config->degrees;
-    default: return config->lead_seconds;
+    case 3: return config->lead_seconds;
+    case 4: return models[channel].enabled;
+    default: return config->pwm_period_s;
     }
 }
 
 static void save_edit(void)
 {
     if (draft == setting_value()) return;
+    if (option == 4) {
+        ThermalModel candidate_models[HEATER_COUNT];
+        memcpy(candidate_models, models, sizeof candidate_models);
+        candidate_models[channel].enabled = draft;
+        if (!model_valid(&candidate_models[channel])
+                || !model_target_valid(&candidate_models[channel], settings[channel].degrees)) return;
+        if (settings_save(settings, sound, data_output, candidate_models)) {
+            memcpy(models, candidate_models, sizeof models);
+            memset(&model_states[channel], 0, sizeof model_states[channel]);
+        } else {
+            trip(FLASH_FAULT, channel);
+        }
+        return;
+    }
     HeaterSettings candidate[HEATER_COUNT];
     memcpy(candidate, settings, sizeof candidate);
     switch (option) {
     case 0: candidate[channel].enabled = draft; break;
     case 1: candidate[channel].minutes = draft; break;
     case 2: candidate[channel].degrees = draft; break;
-    default: candidate[channel].lead_seconds = draft; break;
+    case 3: candidate[channel].lead_seconds = draft; break;
+    default: candidate[channel].pwm_period_s = draft; break;
     }
-    if (settings_save(candidate, sound, data_output)) {
+    if (settings_save(candidate, sound, data_output, models)) {
         memcpy(settings, candidate, sizeof candidate);
     } else {
         trip(FLASH_FAULT, channel);
@@ -450,7 +570,7 @@ static void handle_input(int step, Click click)
         if (click == LONG_CLICK) screen = HOME;
         break;
     case OPTION:
-        option = wrap(option, step, 4);
+        option = wrap(option, step, 6);
         if (click == SHORT_CLICK) {
             draft = setting_value();
             screen = EDIT;
@@ -458,13 +578,15 @@ static void handle_input(int step, Click click)
         if (click == LONG_CLICK) screen = CHANNEL;
         break;
     case EDIT:
-        if (option == 0 && step) {
+        if ((option == 0 || (option == 4 && models[channel].value[M_DISK_CAPACITY])) && step) {
             draft = !draft;
         } else if (option == 1 && draft + step >= 0 && draft + step <= MAX_MINUTES) {
             draft += step;
         } else if (option == 2 && draft + step >= MIN_TARGET && draft + step <= MAX_TARGET) {
-            draft += step;
+            if (model_target_valid(&models[channel], (unsigned)(draft + step))) draft += step;
         } else if (option == 3 && draft + step >= 0 && draft + step <= MAX_LEAD_SECONDS) {
+            draft += step;
+        } else if (option == 5 && draft + step >= 1 && draft + step <= MAX_PWM_PERIOD_S) {
             draft += step;
         }
         if (click == LONG_CLICK) {
@@ -481,7 +603,7 @@ static void handle_input(int step, Click click)
             screen = CHANNEL;
             if (draft == *value) break;
             if (settings_save(settings, editing_data ? sound : draft,
-                              editing_data ? draft : data_output)) {
+                              editing_data ? draft : data_output, models)) {
                 *value = draft;
                 if (editing_data) telemetry_header = true;
                 if (!editing_data && !sound) {
@@ -499,11 +621,13 @@ static void handle_input(int step, Click click)
 
 static void show_options(void)
 {
-    static const char *const label[] = { "Enable", "Time", "Temp", "Lead" };
+    static const char *const label[] = { "Enable", "Time", "Temp", "Lead", "Profile", "PWM period" };
     int value = screen == EDIT ? draft : setting_value();
     snprintf(desired[0], sizeof desired[0], "Heater %02u", channel + 1);
     char marker = screen == EDIT ? '*' : '>';
-    if (option == 0) {
+    if (option == 4 && !models[channel].value[M_DISK_CAPACITY]) {
+        snprintf(desired[1], sizeof desired[1], "%cProfile None", marker);
+    } else if (option == 0 || option == 4) {
         snprintf(desired[1], sizeof desired[1], "%c%s %s", marker, label[option],
                  value ? "On" : "Off");
     } else if (option == 1 && value == 0) {
@@ -518,7 +642,8 @@ static void draw(uint32_t display_ms)
 {
     if (fault != NO_FAULT) {
         const char *message = fault == SENSOR_FAULT ? "Sensor error" :
-                              fault == OVERHEAT ? "Overtemperature" : "Save failed";
+                              fault == OVERHEAT ? "Overtemperature" :
+                              fault == MODEL_FAULT ? "Profile error" : "Save failed";
         snprintf(desired[0], sizeof desired[0], "%s", message);
         if (fault_channel < HEATER_COUNT) {
             snprintf(desired[1], sizeof desired[1], "H%u Click to ack", fault_channel + 1);
@@ -558,13 +683,17 @@ static void draw(uint32_t display_ms)
         if (settings[0].enabled != settings[1].enabled) {
             i = settings[0].enabled ? 0 : 1;
         }
+        char power_label[5];
+        unsigned percent = model_states[i].power_permille / 10;
+        snprintf(power_label, sizeof power_label, "P%u", percent > 100 ? 100 : percent);
         const char *state = !settings[i].enabled ? "Off" :
-                            expired[i] ? "Done" : energized[i] ? "Heat" : "Idle";
+                            expired[i] ? "Done" : models[i].enabled ?
+                            power_label : energized[i] ? "Heat" : "Idle";
         if (temperature[i] < 0) {
             snprintf(desired[1], sizeof desired[1], "H%u Sensor error", i + 1);
         } else {
             unsigned temp = (unsigned)temperature[i];
-            snprintf(desired[1], sizeof desired[1], "H%u %u.%02uC %s", i + 1,
+            snprintf(desired[1], sizeof desired[1], "H%c %u.%02uC %.4s", (char)('1' + i),
                      (temp / 4) % 1024, temp % 4 * 25, state);
         }
     }
@@ -639,7 +768,7 @@ int main(void)
 {
     board_init();
     watchdog_start();
-    settings_load(settings, &sound, &data_output);
+    settings_load(settings, &sound, &data_output, models);
     lcd_ok = lcd_init();
 
     uint32_t previous = HAL_GetTick();
@@ -661,6 +790,7 @@ int main(void)
             for (unsigned i = 0; i < HEATER_COUNT; ++i) {
                 temperature[i] = temperature_read(i);
                 update_trend(i, now);
+                model_update(&model_states[i], &models[i], temperature[i], temperature_rate[i], now, energized[i]);
             }
         }
 

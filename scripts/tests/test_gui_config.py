@@ -1,10 +1,11 @@
 from datetime import datetime
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import controller_link as link
-from scripts.gui import config as gui_config
+import controller_link as link
+from gui import config as gui_config
 
 
 PROFILES = Path(gui_config.__file__).resolve().parents[1] / "profiles"
@@ -35,6 +36,7 @@ class OvenConfigTests(unittest.TestCase):
             config.csv_output = "logs/plate-{oven}-{timestamp}.csv"
             config.channel(1).enabled = True
             config.channel(2).lead_s = 12
+            config.channel(1).pwm_period_s = 5
             config.points = [gui_config.HeatingPoint(80, 15),
                              gui_config.HeatingPoint(120, 20, "выдержка")]
             config.save()
@@ -52,6 +54,7 @@ class OvenConfigTests(unittest.TestCase):
             self.assertEqual(reloaded.csv_output, "logs/plate-{oven}-{timestamp}.csv")
             self.assertTrue(reloaded.channel(1).enabled)
             self.assertEqual(reloaded.channel(2).lead_s, 12)
+            self.assertEqual(reloaded.channel(1).pwm_period_s, 5)
             self.assertEqual([(point.temperature_c, point.minutes, point.label)
                               for point in reloaded.points],
                              [(80.0, 15, ""), (120.0, 20, "выдержка")])
@@ -91,7 +94,6 @@ class OvenConfigTests(unittest.TestCase):
         config = gui_config.OvenConfig.default()
         config.extra = {
             "calibration": {"status": "not_calibrated"},
-            "thermal_model": {"kind": "two_node"},
             "sound": True,
             "data_output": True,
         }
@@ -102,6 +104,14 @@ class OvenConfigTests(unittest.TestCase):
         self.assertNotIn("heating_points", upload)
         self.assertNotIn("thermal_model", upload)
         self.assertEqual([item["channel"] for item in upload["channels"]], [1, 2])
+
+    def test_model_is_never_silently_dropped_on_upload(self):
+        config = gui_config.OvenConfig.default()
+        config.extra["thermal_model"] = {"kind": "unknown_model"}
+        upload = config.upload_profile()
+        self.assertIn("thermal_model", upload)
+        with self.assertRaisesRegex(ValueError, "Тепловую модель"):
+            link.validate_profile(upload)
 
     def test_legacy_json_profile_loads_through_the_same_model(self):
         path = PROFILES / "inertia-04.json"
@@ -143,10 +153,19 @@ class OvenConfigTests(unittest.TestCase):
     def test_csv_path_template_and_unique_names(self):
         config = gui_config.OvenConfig.default()
         config.name = "Плита с диском"
-        config.csv_output = "logs/{oven}-{timestamp}.csv"
+        config.csv_output = "logs/{oven}_{target_c}-{timestamp}.csv"
         moment = datetime(2026, 1, 2, 3, 4, 5)
-        expected = gui_config.PROJECT_ROOT / "logs" / "Плита-с-диском-20260102-030405.csv"
+        self.assertEqual(config.calibration_target_c(), 100)
+        config.channel(1).enabled = True
+        config.channel(1).target_c = 250
+        config.channel(2).enabled = True
+        config.channel(2).target_c = 60
+        self.assertEqual(config.calibration_target_c(), 250)
+        expected = Path.cwd() / "logs" / "Плита-с-диском_250-20260102-030405.csv"
         self.assertEqual(config.resolve_csv_path(moment=moment), expected)
+        config.channel(1).enabled = False
+        config.channel(2).enabled = True
+        self.assertEqual(config.calibration_target_c(), 250, "цель не зависит от галочек")
         with tempfile.TemporaryDirectory() as directory:
             absolute = Path(directory) / "run.csv"
             absolute.write_text("занято", encoding="utf-8")
@@ -159,6 +178,17 @@ class OvenConfigTests(unittest.TestCase):
             config.csv_output = "logs/{nope}.csv"
             with self.assertRaises(ValueError):
                 config.resolve_csv_path()
+
+    def test_relative_csv_path_follows_launch_directory(self):
+        config = gui_config.OvenConfig.default()
+        config.csv_output = "logs/run.csv"
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path.cwd()
+            os.chdir(directory)
+            try:
+                self.assertEqual(config.resolve_csv_path(), Path(directory) / "logs" / "run.csv")
+            finally:
+                os.chdir(previous)
 
     def test_save_requires_toml(self):
         config = gui_config.OvenConfig.default()

@@ -17,7 +17,7 @@ static UART_HandleTypeDef uart = { .Instance = USART1 };
 static uint8_t serial_buffer[384];
 static bool uart_ready;
 static uint8_t rx_byte;
-static volatile uint8_t rx_buffer[128];
+static volatile uint8_t rx_buffer[256];
 static volatile unsigned rx_head, rx_tail;
 static bool spi_ready;
 

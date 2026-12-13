@@ -20,17 +20,16 @@ except ImportError:  # Running as ``python -m gui`` from the scripts directory.
     from profile_io import load_profile, save_profile
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BAUD = 115200
 DEFAULT_MAX_TEMP_C = 250.0
-DEFAULT_CSV_TEMPLATE = "logs/gui-{timestamp}.csv"
-CSV_PLACEHOLDERS = ("oven", "id", "timestamp")
+DEFAULT_CSV_TEMPLATE = "logs/{oven}_{target_c}-{timestamp}.csv"
+CSV_PLACEHOLDERS = ("oven", "id", "target_c", "timestamp")
 SENSOR_MAX_C = 1023.75
 DEFAULT_NAME = "Новая печь"
 DEFAULT_ID = "oven-01"
 
 MANAGED_KEYS = {"version", "oven", "channels", "heating_points", "gui"}
-CHANNEL_FIELDS = ("enabled", "minutes", "target_c", "lead_s")
+CHANNEL_FIELDS = link.POWER_FIELDS
 
 
 def _slug(text: str) -> str:
@@ -92,6 +91,7 @@ class ChannelConfig:
     target_c: int = 100
     minutes: int = 0
     lead_s: int = 0
+    pwm_period_s: int = 2
     extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -158,20 +158,29 @@ class OvenConfig:
         })
         return profile
 
+    def calibration_target_c(self) -> int:
+        """Calibration aim: the highest target_c among the channels.
+
+        Enabled flags only decide what ``HT1 SET`` writes; the aim names the
+        recording even when the channel is not enabled yet.
+        """
+        return int(max(item.target_c for item in self.channels))
+
     def csv_values(self, moment: datetime | None = None) -> dict:
         stamp = (moment or datetime.now()).strftime("%Y%m%d-%H%M%S")
-        return {"oven": _slug(self.name), "id": _slug(self.oven_id), "timestamp": stamp}
+        return {"oven": _slug(self.name), "id": _slug(self.oven_id),
+                "target_c": str(self.calibration_target_c()), "timestamp": stamp}
 
     def resolve_csv_path(self, *, unique: bool = False,
                          moment: datetime | None = None) -> Path:
-        """Expand {oven}, {id}, {timestamp}; relative paths start at project root."""
+        """Expand {oven}, {id}, {timestamp}; relative paths start at the launch directory."""
         try:
             text = self.csv_output.format(**self.csv_values(moment))
         except (KeyError, IndexError, ValueError) as error:
             raise ValueError(f"gui.csv: недопустимый шаблон ({error})") from error
         path = Path(text).expanduser()
         if not path.is_absolute():
-            path = PROJECT_ROOT / path
+            path = Path.cwd() / path
         return _unique_path(path) if unique else path
 
     def export_copy_path(self, moment: datetime | None = None) -> Path:
@@ -179,11 +188,15 @@ class OvenConfig:
         return base.with_name(f"{base.stem}-export{base.suffix}")
 
     def upload_profile(self) -> dict:
-        """Reduced profile for ``HT1 SET``: no thermal model, no analysis."""
+        """Send settings and, when present, the complete thermal model atomically."""
         profile = {"version": 1, "channels": [item.to_settings() for item in self.channels]}
         for key in ("sound", "data_output"):
             if key in self.extra:
                 profile[key] = self.extra[key]
+        if "thermal_model" in self.extra:
+            profile["thermal_model"] = self.extra["thermal_model"]
+            if "calibration" in self.extra:
+                profile["calibration"] = self.extra["calibration"]
         return profile
 
     def validate(self) -> None:

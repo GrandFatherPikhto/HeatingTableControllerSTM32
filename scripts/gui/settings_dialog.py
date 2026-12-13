@@ -37,23 +37,30 @@ class ChannelEditor(QGroupBox):
         self.lead = QSpinBox()
         self.lead.setRange(0, 120)
         self.lead.setSuffix(" с")
+        self.pwm_period = QSpinBox()
+        self.pwm_period.setRange(1, 10)
+        self.pwm_period.setSuffix(" с")
+        self.pwm_period.setToolTip("Период окна мощности при Profile On. По умолчанию 2 с.")
         layout = QFormLayout(self)
         layout.addRow(self.enabled)
-        layout.addRow("Уставка", self.target)
+        layout.addRow("Цель калибровки (target_c)", self.target)
         layout.addRow("Время", self.minutes)
         layout.addRow("Упреждение Lead", self.lead)
+        layout.addRow("Период ШИМ", self.pwm_period)
 
     def load(self, config) -> None:
         self.enabled.setChecked(bool(config.enabled))
         self.target.setValue(int(config.target_c))
         self.minutes.setValue(int(config.minutes))
         self.lead.setValue(int(config.lead_s))
+        self.pwm_period.setValue(int(config.pwm_period_s))
 
     def store(self, config) -> None:
         config.enabled = self.enabled.isChecked()
         config.target_c = int(self.target.value())
         config.minutes = int(self.minutes.value())
         config.lead_s = int(self.lead.value())
+        config.pwm_period_s = int(self.pwm_period.value())
 
 
 class SettingsDialog(QDialog):
@@ -80,8 +87,8 @@ class SettingsDialog(QDialog):
         self.baud_spin.setSuffix(" бод")
         self.csv_edit = QLineEdit()
         self.csv_edit.setToolTip(
-            "Шаблон имени CSV: {oven}, {id}, {timestamp}. "
-            "Относительный путь считается от корня проекта.")
+            "Шаблон имени CSV: {oven}, {id}, {target_c}, {timestamp}. "
+            "Относительный путь считается от каталога запуска.")
         self.ceiling_spin = QDoubleSpinBox()
         self.ceiling_spin.setRange(1.0, SENSOR_MAX_C)
         self.ceiling_spin.setDecimals(1)
@@ -122,7 +129,8 @@ class SettingsDialog(QDialog):
         connection_layout.addWidget(self.baud_spin, 1, 1)
         connection_layout.addWidget(QLabel("Файл CSV"), 2, 0)
         connection_layout.addWidget(self.csv_edit, 2, 1)
-        csv_note = QLabel("Подстановки: {oven}, {id}, {timestamp}; путь от корня проекта.")
+        csv_note = QLabel("Подстановки: {oven}, {id}, {target_c}, {timestamp}; "
+                          "путь от каталога запуска.")
         csv_note.setStyleSheet("color: #555;")
         connection_layout.addWidget(csv_note, 3, 1)
 
@@ -134,7 +142,7 @@ class SettingsDialog(QDialog):
 
         ceiling_note = QLabel(
             "Потолочная температура только ограничивает шкалу графика. "
-            "За аварийное отключение отвечает прошивка: TRIP_C = 270 °C, "
+            "За аварийное отключение отвечает прошивка: TRIP_C = 300 °C, "
             "плюс контроль датчика и таймаута."
         )
         ceiling_note.setWordWrap(True)

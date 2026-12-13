@@ -11,8 +11,20 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from scripts import controller_link as link
-from scripts import read_telemetry as reader
+import controller_link as link
+import read_telemetry as reader
+
+
+def model_profile():
+    return {"version": 1, "channels": [{"channel": 1, "target_c": 100, "lead_s": 0}],
+            "calibration": {"requested_min_c": 100, "requested_max_c": 250},
+            "thermal_model": {"kind": "heater_disk_convection_radiation_v1", "channel": 1,
+                              "disk_capacity_j_k": 402.3, "input_power_w": 1000,
+                              "reference_ambient_c": 27,
+                              "parameters": {"heater_capacity_j_k": 379.737,
+                                             "contact_w_k": 1.162525, "heater_loss_w_k": .312127,
+                                             "disk_convection_w_k": .01,
+                                             "disk_radiation_w_k4": 2.869865e-9}}}
 
 
 class Controller:
@@ -22,6 +34,8 @@ class Controller:
         self.busy = False
         self.ignore_set = False
         self.bad_crc_only = False
+        self.models = [[0] * 12 for _ in range(2)]
+        self.periods = [2, 2]
 
     @property
     def in_waiting(self):
@@ -34,11 +48,24 @@ class Controller:
         operation, request_id = parts[1:3]
         if operation == "GET":
             reply = f"HT1 CONFIG {request_id} " + " ".join(map(str, self.values))
+        elif operation == "GET2":
+            values = [*self.values[:4], self.periods[0], *self.values[4:8], self.periods[1], *self.values[8:]]
+            reply = f"HT1 CONFIG2 {request_id} " + " ".join(map(str, values))
+        elif operation == "MGET":
+            channel = int(parts[3])
+            reply = f"HT1 MODEL {request_id} {channel} " + " ".join(map(str, self.models[channel-1]))
         elif self.busy:
             reply = f"HT1 ERR {request_id} BUSY"
         else:
             if not self.ignore_set:
-                self.values = [int(value) for value in parts[3:]]
+                values = [int(value) for value in parts[3:]]
+                if operation in ("MSET", "MSET2"):
+                    self.models[values[0]-1] = values[1:13]
+                    values = values[13:]
+                if operation in ("MSET2", "SET2"):
+                    self.periods = [values[4], values[9]]
+                    values = [*values[:4], *values[5:9], *values[10:]]
+                self.values = values
             reply = f"HT1 OK {request_id}"
         self.received.extend(b"123,456,telemetry\r\nHT1 OK 0 0\r\n")
         self.received.extend(reply.encode() + f" {link.crc16(reply.encode()) ^ 1}\r\n".encode())
@@ -108,6 +135,87 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             link.exchange(controller, "GET", timeout=0.01)
 
+    def test_model_upload_is_complete_and_readable(self):
+        controller = Controller()
+        original = controller.values.copy()
+        profile = model_profile()
+        channel, encoded = link.encode_model(profile)
+        result = link.upload_profile(controller, profile)
+        self.assertEqual(controller.models[0], encoded)
+        self.assertEqual(controller.values[4:], original[4:])
+        self.assertEqual(controller.values[2:4], [100, 0])
+        self.assertEqual(link.encode_model(result), (channel, encoded))
+        self.assertEqual(link.read_profile(controller)["thermal_model"], result["thermal_model"])
+        self.assertTrue(result["thermal_model"]["control_enabled"])
+
+    def test_model_capability_and_validation_precede_writes(self):
+        controller = Controller()
+        before = controller.values.copy()
+        with patch.object(link, "get_model", side_effect=TimeoutError("old firmware")):
+            with self.assertRaises(TimeoutError):
+                link.upload_profile(controller, model_profile())
+        self.assertEqual(controller.values, before)
+        for field, value in (("input_power_w", float("nan")), ("reference_ambient_c", -100)):
+            profile = model_profile()
+            profile["thermal_model"][field] = value
+            with patch.object(link, "get_model") as get:
+                with self.assertRaises(ValueError): link.upload_profile(controller, profile)
+                get.assert_not_called()
+        controller.busy = True
+        with self.assertRaisesRegex(RuntimeError, "останови нагрев"):
+            link.upload_profile(controller, model_profile())
+        self.assertEqual(controller.values, before)
+        self.assertFalse(any(controller.models[0]))
+
+    def test_probe_checks_get_and_mget_without_writing_settings(self):
+        controller = Controller()
+        before = controller.values.copy()
+        result = link.probe_link(controller, timeout=0.01)
+        self.assertTrue(result["get_ok"])
+        self.assertTrue(result["mget_ok"])
+        self.assertGreater(result["received_bytes"], 0)
+        self.assertEqual(controller.values, before)
+        self.assertFalse(any(controller.models[0]))
+
+        class Legacy(Controller):
+            def write(self, message):
+                if b" MGET " in message:
+                    return len(message)
+                return super().write(message)
+
+        legacy = Legacy()
+        before = legacy.values.copy()
+        result = link.probe_link(legacy, timeout=0.01)
+        self.assertTrue(result["get_ok"])
+        self.assertFalse(result["mget_ok"])
+        self.assertIn("прошивку", result["message"])
+        self.assertEqual(legacy.values, before)
+
+        class TelemetryOnly(Controller):
+            def write(self, message):
+                self.received.extend(b"1000,0,0,1,0,0,1,100,27.00,0,0,0,100,,0,0\r\n")
+                return len(message)
+
+        result = link.probe_link(TelemetryOnly(), timeout=0.01)
+        self.assertFalse(result["get_ok"])
+        self.assertFalse(result["mget_ok"])
+        self.assertEqual(result["telemetry_rows"], 2)
+        self.assertIn("TX адаптера", result["message"])
+
+    def test_pwm_period_validation_and_round_trip(self):
+        controller = Controller()
+        for bad in (0, 11, True, 1.5):
+            with self.subTest(bad=bad), patch.object(link, "get_config") as get:
+                with self.assertRaises(ValueError):
+                    link.upload_profile(controller, {"version":1,"channels":[{"channel":1,"pwm_period_s":bad}]})
+                get.assert_not_called()
+        profile = model_profile()
+        profile["channels"][0]["pwm_period_s"] = 3
+        result = link.upload_profile(controller, profile)
+        self.assertEqual(result["channels"][0]["pwm_period_s"], 3)
+        self.assertEqual(result["channels"][1]["pwm_period_s"], 2)
+        self.assertEqual(link.read_profile(controller), result)
+
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Requires Linux and cc")
 class FirmwareProtocolTests(unittest.TestCase):
@@ -147,6 +255,23 @@ class FirmwareProtocolTests(unittest.TestCase):
                     self.assertEqual(config["channels"][0]["target_c"], 120)
                     self.assertEqual(config["channels"][1], before["channels"][1])
                     self.assertFalse(config["channels"][0]["enabled"])
+                    fitted = model_profile()
+                    config = link.upload_profile(bridge, fitted)
+                    self.assertTrue(config["thermal_model"]["control_enabled"])
+                    self.assertEqual(link.encode_model(config), link.encode_model(fitted))
+                    self.assertFalse(config["channels"][0]["enabled"])
+                    self.assertEqual(link.read_profile(bridge)["thermal_model"], config["thermal_model"])
+                    fitted["channels"][0]["pwm_period_s"] = 3
+                    config = link.upload_profile(bridge, fitted)
+                    self.assertEqual(config["channels"][0]["pwm_period_s"], 3)
+                    self.assertEqual(link.read_profile(bridge), config)
+                    # A second channel model must preserve the first channel model.
+                    second = copy.deepcopy(fitted)
+                    second["thermal_model"]["channel"] = 2
+                    second["channels"] = [{"channel": 2, "target_c": 150}]
+                    link.upload_profile(bridge, second)
+                    self.assertEqual(link.read_profile(bridge)["thermal_model"], config["thermal_model"])
+                    self.assertEqual(link.read_profile(bridge, 2)["thermal_model"]["channel"], 2)
                 finally:
                     process.terminate()
                     process.wait(timeout=5)

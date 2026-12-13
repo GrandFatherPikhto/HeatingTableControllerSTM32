@@ -29,7 +29,7 @@ except ImportError:  # Running as ``python -m gui`` from the scripts directory.
 H1_COLOR = "#c0392b"
 H2_COLOR = "#1f618d"
 PLAN_COLOR = "#7f8c8d"
-FAULT_TEXT = {0: "норма", 1: "ошибка датчика", 2: "перегрев", 3: "ошибка flash"}
+FAULT_TEXT = {0: "норма", 1: "ошибка датчика", 2: "перегрев", 3: "ошибка flash", 4: "ошибка профиля"}
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PROFILES_DIR = PROJECT_ROOT / "scripts" / "profiles"
 REFRESH_MS = 250
@@ -75,6 +75,10 @@ class MainWindow(QMainWindow):
         self.plot.setMouseEnabled(x=True, y=True)
         self.curve_h1 = self.plot.plot(pen=pg.mkPen(H1_COLOR, width=2), name="H1")
         self.curve_h2 = self.plot.plot(pen=pg.mkPen(H2_COLOR, width=2), name="H2")
+        self.target_h1 = self.plot.plot(
+            pen=pg.mkPen(H1_COLOR, width=1, style=Qt.PenStyle.DashLine), name="Цель H1")
+        self.target_h2 = self.plot.plot(
+            pen=pg.mkPen(H2_COLOR, width=1, style=Qt.PenStyle.DashLine), name="Цель H2")
         self.plan_curve = self.plot.plot(
             pen=pg.mkPen(PLAN_COLOR, width=1, style=Qt.PenStyle.DashLine), name="План")
         self.ceiling_line = pg.InfiniteLine(
@@ -231,6 +235,20 @@ class MainWindow(QMainWindow):
             self.plot.addItem(line)
             self._restart_items.append(line)
 
+    def _update_target_lines(self) -> None:
+        """Show setpoints from telemetry: h1_target_c/h2_target_c as flat dashed lines."""
+        if not self.session.time:
+            self.target_h1.setData([], [])
+            self.target_h2.setData([], [])
+            return
+        end = self.session.time[-1]
+        for channel, curve in ((1, self.target_h1), (2, self.target_h2)):
+            values = [value for value in self.session.targets[channel] if value == value]
+            if values:
+                curve.setData([0, end], [values[-1], values[-1]])
+            else:
+                curve.setData([], [])
+
     def reset_view(self) -> None:
         plan_end = sum(point.minutes * 60 for point in self.config.points)
         end = max(self.session.duration, float(plan_end), 60.0)
@@ -245,6 +263,7 @@ class MainWindow(QMainWindow):
             for channel, curve in ((1, self.curve_h1), (2, self.curve_h2)):
                 times, values = self.session.series(channel)
                 curve.setData(times, values, connect="finite")
+            self._update_target_lines()
             self._add_restart_marks()
             self._drawn_revision = self.session.revision
             if self.follow_action.isChecked() and self.session.time:
@@ -263,13 +282,15 @@ class MainWindow(QMainWindow):
         for channel, label in ((1, self.status_h1), (2, self.status_h2)):
             info = stats[f"h{channel}"]
             output = "ON" if info["output"] else "OFF"
+            target = info["target"]
+            goal = f" → {target:.0f} °C" if target is not None else ""
             current = info["current"]
             if current is None:
-                label.setText(f"H{channel}: нет данных")
+                label.setText(f"H{channel}: нет данных{goal}")
             elif current != current:  # Sensor error is stored as NaN.
-                label.setText(f"H{channel}: ошибка датчика, выход {output}")
+                label.setText(f"H{channel}: ошибка датчика{goal}, выход {output}")
             else:
-                label.setText(f"H{channel}: {current:.2f} °C, выход {output}")
+                label.setText(f"H{channel}: {current:.2f} °C{goal}, выход {output}")
         row = self.session.last_row()
         if self.worker is None:
             if not self.session.time:
@@ -527,7 +548,7 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def read_controller(self) -> None:
-        self._exchange("get")
+        self._exchange("get", self.config.upload_profile())
 
     def write_controller(self) -> None:
         profile = self.config.upload_profile()
@@ -540,12 +561,14 @@ class MainWindow(QMainWindow):
 
     def _on_config_result(self, operation: str, result: dict) -> None:
         if operation == "get":
+            if "thermal_model" in result:
+                self.config.extra["thermal_model"] = result["thermal_model"]
             for item in result.get("channels", []):
                 try:
                     channel = self.config.channel(item["channel"])
                 except ValueError:
                     continue
-                for key in ("enabled", "minutes", "target_c", "lead_s"):
+                for key in link.POWER_FIELDS:
                     if key in item:
                         setattr(channel, key, item[key])
             for key in ("sound", "data_output"):
@@ -561,6 +584,7 @@ class MainWindow(QMainWindow):
         else:
             self._info("Настройки записаны",
                        "Контроллер сохранил настройки во flash, обратное чтение совпало.\n"
+                       + self._describe(result) + "\n"
                        "Нагрев не запущен. Start/Stop — кнопками панели контроллера.")
         self._update_plan()
 
@@ -581,9 +605,17 @@ class MainWindow(QMainWindow):
             lines.append(f"H{item['channel']}: Enable={item['enabled']}, "
                          f"Temp={item['target_c']} °C, Time={item['minutes']} мин "
                          f"(0=Inf), Lead={item['lead_s']} с")
+            if "pwm_period_s" in item:
+                lines[-1] += f", PWM={item['pwm_period_s']} с"
         for key, title in (("sound", "Sound"), ("data_output", "Data output")):
             if key in config:
                 lines.append(f"{title}: {'on' if config[key] else 'off'}")
+        if "thermal_model" in config:
+            model = config["thermal_model"]
+            lines.append(f"H{model['channel']}: Profile "
+                         f"{'On' if model['control_enabled'] else 'Off'}, "
+                         f"{model['control_min_c']:g}–{model['control_max_c']:g} °C, "
+                         f"ID {model['controller_tag']:08x}")
         return "\n".join(lines)
 
     # -------------------------------------------------------------- misc
@@ -600,7 +632,7 @@ class MainWindow(QMainWindow):
             "Запись телеметрии нагревательного стола по UART.\n\n"
             "График H1/H2 строится в реальном времени, пунктир — план точек прогрева.\n"
             "Потолочная температура ограничивает только шкалу: защита от перегрева "
-            "выполняется прошивкой (270 °C, датчик, LCD).\n"
+            "выполняется прошивкой (300 °C, датчик, LCD).\n"
             "Пуск и остановка нагрева — только кнопками панели контроллера.\n\n"
             "Экспорт CSV совместим с --analyze и --fit-profile.",
         )

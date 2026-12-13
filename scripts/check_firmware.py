@@ -1,9 +1,9 @@
-"""Run logic checks on Linux with a C compiler, without an attached controller."""
+"""Run firmware logic checks from scripts/, without an attached controller."""
 from pathlib import Path
 import subprocess
 import tempfile
 
-here = Path(__file__).resolve().parent
+here = Path(__file__).resolve().parents[1] / "firmware/tests/host"
 with tempfile.TemporaryDirectory(prefix="heatingtable-tests-") as directory:
     binary = Path(directory) / "test_controller"
     subprocess.run([

@@ -121,6 +121,8 @@ class SessionBuffer:
                 "max": max(values) if values else None,
                 "last": values[-1] if values else None,
                 "current": self.temperatures[channel][-1] if self.temperatures[channel] else None,
+                "target": next((value for value in reversed(self.targets[channel])
+                                if not math.isnan(value)), None),
                 "output": self.outputs[channel][-1] if self.outputs[channel] else None,
                 "enabled": self.enabled[channel][-1] if self.enabled[channel] else None,
             }

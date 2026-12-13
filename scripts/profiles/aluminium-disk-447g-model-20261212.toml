@@ -1,0 +1,596 @@
+# Данные первой плиты со слов владельца. Никакие неизвестные величины не подставлены.
+version = 1
+
+[oven]
+id = "aluminium-disk-447g"
+name = "Открытый алюминиевый диск на нагревателе"
+notes = "Диск лежит на нагревателе; теплоотдача конвекцией и излучением. Масса нагревателя неизвестна."
+
+[calibration]
+status = "model_fitted_unvalidated"
+load_description = "Алюминиевый диск 0,447 кг; дополнительные детали/образцы не описаны"
+source_logs = ["scripts/logs/calibration-20261212-100-250/run-100.csv", "scripts/logs/calibration-20261212-100-250/run-250.csv"] # Заполнить после окончательного монтажа термостойкой изоляции датчика.
+notes = "Снимки двух прогонов на 100 и 250 C, включая догревы. Температура воздуха 27 C со слов владельца. Нагрев на 100 C начат примерно с 52 C. Запись 100 C на момент снимка продолжается; полного окончательного остывания нет. Из копий исключены только начальные буферные фрагменты до разрыва времени. Скачки показаний отдельно не исправлялись. Старый logs/inertia-04.csv и Lead=97 s не используются."
+requested_min_c = 100.0 # Желаемый диапазон; это не подтверждённый диапазон модели.
+requested_max_c = 250.0 # Рабочая уставка до 250 C; аварийное отключение при 300 C.
+ambient_c = 27.0
+
+[[channels]]
+channel = 1
+lead_s = 0 # Исходные опыты после изоляции датчика снимаются без прежней компенсации.
+
+[channels.hardware]
+material = "aluminium"
+sensor_node = "disk"
+sensor_mount = "Термопара в отверстии диска с торца. По сообщению владельца, затяжка оправочной гайки устранила заметные скачки; в CSV отдельные быстрые изменения показаний остались. Тип окончательной электрической изоляции не подтверждён."
+disk_mass_kg = 0.447 # Это масса диска, лежащего на нагревателе.
+disk_diameter_m = 0.16
+disk_thickness_m = 0.008 # Приближённая средняя толщина; есть проточка под нагреватель.
+heater_resistance_ohm = 50.8 # Температура измерения сопротивления пока не указана.
+specific_heat_j_kg_k = 900.0 # Приближённая удельная теплоёмкость около комнатной температуры.
+specific_heat_reference_c = 25.0
+notes = "Теплоёмкость только диска около 402 J/K. Мощность 1000 W — заявленная, не измеренная во время прогонов. Cp=900 J/(kg K) — постоянное приближение; масса нагревателя неизвестна."
+# reference_voltage_v = ... # При 220 V: около 953 W; при 230 V: около 1041 W.
+# heater_mass_kg = ...
+# emissivity = ... # Полировка/окисление/покрытие пока не описаны.
+rated_power_w = 1000.0
+
+[thermal_model]
+kind = "heater_disk_convection_radiation_v1"
+channel = 1
+created_at_utc = "2026-12-12T15:16:46+00:00"
+firmware_compatible = false
+note = "Параметры модели и расчётная таблица T/скорость. Прошивка HT1 с одним Lead их не исполняет."
+disk_capacity_j_k = 402.3
+input_power_w = 1000.0
+power_source = "provided_power_w"
+reference_ambient_c = 27.0
+validation_runs = []
+independent_validation_passed = false
+fit_temperature_min_c = 25.75
+fit_temperature_max_c = 286.5
+fit_rise_rate_max_c_s = 0.7325873030023047
+
+[thermal_model.parameters]
+heater_capacity_j_k = 379.8147589368294
+contact_w_k = 1.1615449493962833
+heater_loss_w_k = 0.3121750213009755
+disk_convection_w_k = 0.010000000000192926
+disk_radiation_w_k4 = 2.868495509472083e-09
+
+[thermal_model.identification]
+converged = true
+jacobian_condition = 8772.137466946779
+warnings = ["Нет остывания до воздуха +5 C; низкотемпературная часть потерь не проверена.", "Один из коэффициентов находится у границы диапазона подбора.", "Нет независимой проверочной записи; профиль не проверен."]
+
+[[thermal_model.training_runs]]
+source_csv = "scripts/logs/calibration-20261212-100-250/run-100.csv"
+sha256 = "72927ddcad9948e99d7394512815731701df908a04bb897769b710e530e786b5"
+ambient_c = 27.0
+initialization_s = 0
+cold_start = false
+has_cooldown = false
+has_coast = true
+rmse_c = 4.2029455323046445
+max_error_c = 30.430225119154613
+measured_peak_c = 149.25
+predicted_peak_c = 146.63968558539958
+peak_time_error_s = 13.0
+min_measured_c = 47.0
+max_measured_c = 150.0
+initial_heater_c = 26.03833669557701
+
+[[thermal_model.training_runs]]
+source_csv = "scripts/logs/calibration-20261212-100-250/run-250.csv"
+sha256 = "96e311b645ff804f678e80262a45bb929db3b45ea0518bf260be69ef6e2d8519"
+ambient_c = 27.0
+initialization_s = 0
+cold_start = false
+has_cooldown = false
+has_coast = true
+rmse_c = 4.8290299990869165
+max_error_c = 14.650403120240796
+measured_peak_c = 286.25
+predicted_peak_c = 276.52770911559975
+peak_time_error_s = 21.0
+min_measured_c = 25.75
+max_measured_c = 286.5
+initial_heater_c = 24.000000000000004
+
+[thermal_model.validation_criteria]
+rmse_limit_c = 2.0
+max_error_limit_c = 5.0
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 99.9999303817749
+heater_at_cutoff_c = 128.46471738491329
+predicted_peak_c = 99.9999303817749
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 98.33716869354248
+heater_at_cutoff_c = 143.2573698178389
+predicted_peak_c = 100.00005720604595
+peak_after_off_s = 74.0
+lead_s = 33.25662612915039
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 94.91264820098877
+heater_at_cutoff_c = 155.41041250598462
+predicted_peak_c = 99.99996388407355
+peak_after_off_s = 121.0
+lead_s = 50.873517990112305
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 80.701340675354
+heater_at_cutoff_c = 186.42451070863245
+predicted_peak_c = 100.00005912433201
+peak_after_off_s = 206.0
+lead_s = 77.19463729858398
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 51.642415046691895
+heater_at_cutoff_c = 232.46726763375045
+predicted_peak_c = 99.99999410559909
+peak_after_off_s = 286.0
+lead_s = 96.71516990661621
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 100.0
+rise_rate_c_s = 1.0
+reference_available = false
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 124.99990653991699
+heater_at_cutoff_c = 167.8591816479759
+predicted_peak_c = 124.99990653991699
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 123.73707389831543
+heater_at_cutoff_c = 183.1193252204533
+predicted_peak_c = 124.99995521426922
+peak_after_off_s = 55.0
+lead_s = 25.258522033691406
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 120.95121574401855
+heater_at_cutoff_c = 195.9245316346424
+predicted_peak_c = 124.99993146477678
+peak_after_off_s = 93.0
+lead_s = 40.48784255981445
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 108.66028022766113
+heater_at_cutoff_c = 228.3889577341265
+predicted_peak_c = 124.99997759929776
+peak_after_off_s = 166.5
+lead_s = 65.35887908935547
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 82.3858470916748
+heater_at_cutoff_c = 275.4533129126539
+predicted_peak_c = 125.00000829092436
+peak_after_off_s = 238.5
+lead_s = 85.22830581665039
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 125.0
+rise_rate_c_s = 1.0
+reference_available = false
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 149.99988269805908
+heater_at_cutoff_c = 210.1916818788063
+predicted_peak_c = 149.99988269805908
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 149.0103235244751
+heater_at_cutoff_c = 225.77301807740494
+predicted_peak_c = 150.00007452989112
+peak_after_off_s = 42.5
+lead_s = 19.793529510498047
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 146.7137861251831
+heater_at_cutoff_c = 239.08123420274535
+predicted_peak_c = 150.0000388645161
+peak_after_off_s = 73.5
+lead_s = 32.862138748168945
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 136.0599546432495
+heater_at_cutoff_c = 272.7900449247632
+predicted_peak_c = 150.00008000279283
+peak_after_off_s = 137.0
+lead_s = 55.76018142700195
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 112.38654613494873
+heater_at_cutoff_c = 320.8135344057789
+predicted_peak_c = 150.0000752237218
+peak_after_off_s = 202.0
+lead_s = 75.22690773010254
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 150.0
+rise_rate_c_s = 1.0
+reference_available = true
+cutoff_c = 54.48912334442139
+heater_at_cutoff_c = 409.4892254934457
+predicted_peak_c = 149.9999357346364
+peak_after_off_s = 281.5
+lead_s = 95.51087665557861
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 174.99985885620117
+heater_at_cutoff_c = 255.84251244606855
+predicted_peak_c = 174.99985885620117
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 174.20719528198242
+heater_at_cutoff_c = 271.6575923395095
+predicted_peak_c = 175.00000239799124
+peak_after_off_s = 33.5
+lead_s = 15.856094360351562
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 172.29441452026367
+heater_at_cutoff_c = 285.36498070282596
+predicted_peak_c = 174.99990834633127
+peak_after_off_s = 59.5
+lead_s = 27.05585479736328
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 163.04215621948242
+heater_at_cutoff_c = 320.1555930201504
+predicted_peak_c = 175.0000819833562
+peak_after_off_s = 114.5
+lead_s = 47.83137512207031
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 141.7748908996582
+heater_at_cutoff_c = 369.09161229090853
+predicted_peak_c = 175.00009960726737
+peak_after_off_s = 173.0
+lead_s = 66.4502182006836
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 175.0
+rise_rate_c_s = 1.0
+reference_available = true
+cutoff_c = 88.41632461547852
+heater_at_cutoff_c = 457.4563207444321
+predicted_peak_c = 175.00004553974046
+peak_after_off_s = 246.0
+lead_s = 86.58367538452148
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 199.99983501434326
+heater_at_cutoff_c = 305.21511967895157
+predicted_peak_c = 199.99983501434326
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 199.3544111251831
+heater_at_cutoff_c = 321.2076377105171
+predicted_peak_c = 199.9998501817174
+peak_after_off_s = 27.5
+lead_s = 12.91177749633789
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 197.7481107711792
+heater_at_cutoff_c = 335.23960459113243
+predicted_peak_c = 199.9999624577078
+peak_after_off_s = 49.0
+lead_s = 22.518892288208008
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 189.69813060760498
+heater_at_cutoff_c = 370.97982256246564
+predicted_peak_c = 200.00013244716752
+peak_after_off_s = 96.5
+lead_s = 41.20747756958008
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 170.6353578567505
+heater_at_cutoff_c = 420.79083200376465
+predicted_peak_c = 199.99989764402517
+peak_after_off_s = 149.0
+lead_s = 58.72928428649902
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 200.0
+rise_rate_c_s = 1.0
+reference_available = true
+cutoff_c = 121.72437000274658
+heater_at_cutoff_c = 508.88735750452224
+predicted_peak_c = 199.99992894964797
+peak_after_off_s = 216.0
+lead_s = 78.27562999725342
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 224.99981117248535
+heater_at_cutoff_c = 358.73610186716877
+predicted_peak_c = 224.99981117248535
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 224.46769523620605
+heater_at_cutoff_c = 374.8681211690731
+predicted_peak_c = 224.99985355489943
+peak_after_off_s = 22.5
+lead_s = 10.646095275878906
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 223.1092700958252
+heater_at_cutoff_c = 389.1687233851844
+predicted_peak_c = 225.00014239921168
+peak_after_off_s = 41.0
+lead_s = 18.907299041748047
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 216.09168434143066
+heater_at_cutoff_c = 425.7489845463225
+predicted_peak_c = 225.0000789466188
+peak_after_off_s = 82.5
+lead_s = 35.633262634277344
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 199.03262901306152
+heater_at_cutoff_c = 476.40518555222076
+predicted_peak_c = 224.99996012267977
+peak_after_off_s = 129.0
+lead_s = 51.93474197387695
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 225.0
+rise_rate_c_s = 1.0
+reference_available = true
+cutoff_c = 154.39644813537598
+heater_at_cutoff_c = 564.3173921146025
+predicted_peak_c = 225.0001299202957
+peak_after_off_s = 190.0
+lead_s = 70.60355186462402
+outside_fit_temperature_range = false
+outside_fit_rate_range = true
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 0.0
+reference_available = true
+cutoff_c = 249.99978733062744
+heater_at_cutoff_c = 416.8552092609583
+predicted_peak_c = 249.99978733062744
+peak_after_off_s = 0.0
+lead_s = 0.0
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 0.05
+reference_available = true
+cutoff_c = 249.55658435821533
+heater_at_cutoff_c = 433.09959644997167
+predicted_peak_c = 249.99978951294037
+peak_after_off_s = 18.5
+lead_s = 8.86831283569336
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 0.1
+reference_available = true
+cutoff_c = 248.40051364898682
+heater_at_cutoff_c = 447.62549428817215
+predicted_peak_c = 250.00005596897333
+peak_after_off_s = 34.5
+lead_s = 15.994863510131836
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 0.25
+reference_available = true
+cutoff_c = 242.27095699310303
+heater_at_cutoff_c = 484.95571281143214
+predicted_peak_c = 250.00011914331358
+peak_after_off_s = 70.5
+lead_s = 30.91617202758789
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 0.5
+reference_available = true
+cutoff_c = 227.02001094818115
+heater_at_cutoff_c = 536.4301751735995
+predicted_peak_c = 250.0000207050872
+peak_after_off_s = 112.0
+lead_s = 45.959978103637695
+outside_fit_temperature_range = false
+outside_fit_rate_range = false
+
+[[thermal_model.cutoff_reference]]
+target_c = 250.0
+rise_rate_c_s = 1.0
+reference_available = true
+cutoff_c = 186.42440509796143
+heater_at_cutoff_c = 624.2670317999084
+predicted_peak_c = 250.0000789178427
+peak_after_off_s = 168.0
+lead_s = 63.575594902038574
+outside_fit_temperature_range = false
+outside_fit_rate_range = true

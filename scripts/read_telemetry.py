@@ -44,7 +44,7 @@ def parse_row(raw: bytes) -> list[str] | None:
             raise ValueError(f"некорректное число {column}")
         elif column in BOOL_COLUMNS and value not in ("0", "1"):
             raise ValueError(f"некорректный флаг {column}")
-        elif column == "fault" and int(value) > 3:
+        elif column == "fault" and int(value) > 4:
             raise ValueError("неизвестный код ошибки")
         elif column == "fault_channel" and int(value) > 2:
             raise ValueError("неизвестный канал ошибки")
@@ -214,6 +214,7 @@ def main(argv=None) -> int:
     parser.add_argument("-o", "--output", type=Path, help="новый CSV-файл (по умолчанию logs/heating-ДАТА-ВРЕМЯ.csv)")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--list-ports", action="store_true", help="показать последовательные порты")
+    action.add_argument("--probe", action="store_true", help="проверить USART, GET и MGET без изменения настроек")
     action.add_argument("--analyze", type=Path, help="разобрать CSV: отключение выхода и температурный выбег")
     action.add_argument("--read-profile", type=Path, help="прочитать настройки контроллера в новый TOML/JSON-файл")
     action.add_argument("--upload-profile", type=Path, help="загрузить TOML/JSON-настройки и проверить чтением обратно")
@@ -229,6 +230,8 @@ def main(argv=None) -> int:
     parser.add_argument("--power-w", type=float, help="известная мощность вместо оценки по напряжению")
     parser.add_argument("--ambient-c", type=float, help="температура окружающего воздуха при опытах")
     parser.add_argument("--report-dir", type=Path, help="новый каталог графиков и предсказаний модели")
+    parser.add_argument("--despike", action="store_true",
+                        help="с --fit-profile/--check-run: исключить короткие температурные выбросы из расчёта")
     args = parser.parse_args(argv)
     if args.baud <= 0:
         parser.error("скорость должна быть положительной")
@@ -238,13 +241,15 @@ def main(argv=None) -> int:
         parser.error("для --convert-profile нужен --save-profile")
     if args.template and not (args.save_profile or args.read_profile):
         parser.error("--template используется при сохранении профиля")
+    if args.despike and not (args.fit_profile or args.check_run):
+        parser.error("--despike используется с --fit-profile или --check-run")
     if args.check_run:
         try:
             if __package__:
                 from .heater_model import read_experiment
             else:
                 from heater_model import read_experiment
-            run = read_experiment(args.check_run, args.channel, args.ambient_c)
+            run = read_experiment(args.check_run, args.channel, args.ambient_c, despike=args.despike)
             cycles = sum(run.output[index] == 1 and run.output[index - 1] == 0
                          for index in range(1, len(run.output)))
             print(f"CSV: {run.path}; записано {run.time[-1]/60:.1f} min\n"
@@ -252,10 +257,12 @@ def main(argv=None) -> int:
                   f"Холодный старт: {run.cold_start}; включений после OFF: {cycles}\n"
                   f"Максимум выбега и дальнейшее снижение записаны: {run.has_coast}\n"
                   f"Полное окончательное остывание: {run.has_cooldown}")
+            if args.despike:
+                print(f"Фильтр: исключено {int(run.outliers.sum())}/{len(run.time)} температур; CSV не изменён.")
             if not run.has_cooldown:
                 print("Для оценки потерь продолжи хотя бы одну запись до воздуха +5 C после последнего нагрева.")
         except ImportError:
-            print("Установи scripts/requirements-model.txt в виртуальное окружение.", file=sys.stderr)
+            print("Из scripts установи зависимости: .venv/bin/python -m pip install -r requirements-model.txt", file=sys.stderr)
             return 1
         except (OSError, ValueError) as error:
             print(f"Ошибка записи: {error}", file=sys.stderr)
@@ -278,21 +285,26 @@ def main(argv=None) -> int:
             report = args.report_dir or args.save_profile.parent / (args.save_profile.stem + "-report")
             profile = build_profile(source, args.fit_profile, args.validation_run, args.channel,
                                     args.voltage, args.power_w, args.ambient_c, report,
-                                    lambda message: print(message, file=sys.stderr, flush=True))
+                                    lambda message: print(message, file=sys.stderr, flush=True),
+                                    despike=args.despike)
             link.save_profile(args.save_profile, profile, args.template)
             model = profile["thermal_model"]
             print(f"Модель: {args.save_profile}\nОтчёт: {report}")
             for role in ("training_runs", "validation_runs"):
                 for run in model[role]:
                     print(f"{role}: {run['source_csv']}; RMSE={run['rmse_c']:.2f} C, "
-                          f"max error={run['max_error_c']:.2f} C")
+                          f"max error={run['max_error_c']:.2f} C; "
+                          f"исключено {run['excluded_temperature_samples']} температур")
+                    if args.despike:
+                        print(f"  Без исключения выбросов: RMSE={run['raw_rmse_c']:.2f} C, "
+                              f"max error={run['raw_max_error_c']:.2f} C")
             for warning in model["identification"]["warnings"]:
                 print(f"Примечание: {warning}")
             print("Таблица учитывает уставку и скорость роста температуры. "
-                  "Прошивка HT1 с одним Lead эту модель пока не исполняет.")
+                  "Для загрузки нужна прошивка с Profile и командами HT1 MSET/MGET.")
         except ImportError:
-            print("Нужны зависимости модели: scripts/.venv/bin/python -m pip install "
-                  "-r scripts/requirements-model.txt", file=sys.stderr)
+            print("Нужны зависимости модели (из scripts): .venv/bin/python -m pip install "
+                  "-r requirements-model.txt", file=sys.stderr)
             return 1
         except (OSError, ValueError, TypeError, KeyError) as error:
             print(f"Ошибка подбора: {error}", file=sys.stderr)
@@ -331,8 +343,8 @@ def main(argv=None) -> int:
         import serial
         from serial.tools import list_ports
     except ImportError:
-        print("Нужен pyserial: scripts/.venv/bin/python -m pip install "
-              "-r scripts/requirements.txt", file=sys.stderr)
+        print("Нужен pyserial (из scripts): .venv/bin/python -m pip install "
+              "-r requirements.txt", file=sys.stderr)
         return 1
 
     try:
@@ -344,6 +356,16 @@ def main(argv=None) -> int:
                 print("Последовательные порты не найдены.")
             return 0
         port = args.port or select_port(list(list_ports.comports()))
+        if args.probe:
+            print(f"Порт: {port}, {args.baud} 8N1. Проверка без изменения настроек.")
+            with serial.Serial(port, args.baud, timeout=0.2, write_timeout=1, exclusive=True,
+                               xonxoff=False, rtscts=False, dsrdtr=False) as stream:
+                result = link.probe_link(stream, args.channel)
+            print(f"Принято байт: {result['received_bytes']}; строк телеметрии: {result['telemetry_rows']}")
+            print(f"GET: {'OK' if result['get_ok'] else 'нет ответа'}; "
+                  f"MGET: {'OK' if result['mget_ok'] else 'нет ответа'}")
+            print(result["message"])
+            return 0 if result["get_ok"] and result["mget_ok"] else 1
         if args.read_profile or args.upload_profile:
             profile = None
             if args.upload_profile:
@@ -351,7 +373,8 @@ def main(argv=None) -> int:
                 link.validate_profile(profile)
             with serial.Serial(port, args.baud, timeout=0.2, write_timeout=1,
                                xonxoff=False, rtscts=False, dsrdtr=False) as stream:
-                config = link.upload_profile(stream, profile) if profile is not None else link.get_config(stream)
+                config = (link.upload_profile(stream, profile) if profile is not None
+                          else link.read_profile(stream, args.channel))
             if args.read_profile:
                 link.save_profile(args.read_profile, config, args.template)
                 print(f"Настройки сохранены: {args.read_profile}")
@@ -361,9 +384,16 @@ def main(argv=None) -> int:
                 print(f"H{item['channel']}: Enable={item['enabled']}, "
                       f"Temp={item['target_c']} C, Time={item['minutes']} min (0=Inf), "
                       f"Lead={item['lead_s']} s")
+                if "pwm_period_s" in item:
+                    print(f"  PWM period={item['pwm_period_s']} s")
+            if "thermal_model" in config:
+                model = config["thermal_model"]
+                print(f"H{model['channel']}: Profile={'On' if model['control_enabled'] else 'Off'}, "
+                      f"tag={model['controller_tag']:08x}, "
+                      f"диапазон {model['control_min_c']:g}–{model['control_max_c']:g} C")
             return 0
         output_path = args.output or (
-            Path(__file__).resolve().parent.parent / "logs"
+            Path(__file__).resolve().parent / "logs"
             / f"heating-{datetime.now():%Y%m%d-%H%M%S-%f}.csv"
         )
         output_path.parent.mkdir(parents=True, exist_ok=True)

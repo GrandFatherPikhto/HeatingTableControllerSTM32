@@ -1,2 +1,2 @@
-# Зависимости модели объявлены в pyproject.toml (extra "model"). Запускай из корня проекта.
--e ./scripts[model]
+# Зависимости тепловой модели объявлены в pyproject.toml. Запускай из scripts.
+-e .[model]

@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 import unittest
 
-from scripts import read_telemetry as reader
+import read_telemetry as reader
 
 
 HEADER = (",".join(reader.COLUMNS) + "\r\n").encode("ascii")
@@ -85,7 +85,7 @@ class ReaderTests(unittest.TestCase):
     def test_invalid_samples(self):
         base = SAMPLE.decode().strip().split(",")
         for index, value in ((0, "-1"), (0, str(2**64)), (2, "2"),
-                             (4, "4"), (5, "3"), (8, "nan"),
+                             (4, "5"), (5, "3"), (8, "nan"),
                              (8, "inf"), (8, "-1"), (8, "1024")):
             with self.subTest(index=index, value=value):
                 fields = base.copy()

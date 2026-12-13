@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import read_telemetry as reader
-from scripts.gui import session as gui_session
-from scripts.gui.config import HeatingPoint
+import read_telemetry as reader
+from gui import session as gui_session
+from gui.config import HeatingPoint
 
 
 BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

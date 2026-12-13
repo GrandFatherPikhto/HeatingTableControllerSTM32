@@ -1,53 +1,40 @@
 # Запись температур в CSV
 
-Из корня проекта (Python 3.10+). Зависимости объявлены в [pyproject.toml](pyproject.toml) внутри `scripts/`: базовые — [pyserial](https://pyserial.readthedocs.io/en/latest/pyserial_api.html) и [tomlkit](https://tomlkit.readthedocs.io/en/latest/), extras `gui` (PyQt6, pyqtgraph) и `model` (numpy, scipy, matplotlib).
+Все команды Python выполняются **из каталога `scripts/`** (Python 3.10+). Окружение, зависимости, исходники, кэши и результаты работы находятся здесь; корневой `.venv` не используется. Зависимости объявлены в [pyproject.toml](pyproject.toml), extras `gui` и `model` устанавливают графический интерфейс и расчёт модели.
 
 ```sh
-# из корня проекта
-python3 -m venv scripts/.venv
-scripts/.venv/bin/python -m pip install -e "./scripts[gui]"
-scripts/.venv/bin/heating-reader        # или scripts/.venv/bin/heating-gui
-
-# из каталога scripts
+# Сначала перейди в scripts из корня проекта:
+cd scripts
 python3 -m venv .venv
-.venv/bin/python -m pip install -e ".[gui]"
+.venv/bin/python -m pip install -e ".[gui,model]"
 ```
 
-Виртуальное окружение живёт в `scripts/.venv`, вне каталога `scripts` Python-файлов нет. Файлы `scripts/requirements*.txt` оставлены как обёртки над extras и рассчитаны на запуск из корня проекта, поэтому старые команды `pip install -r scripts/requirements-gui.txt` продолжают работать. Из каталога `scripts` ставь напрямую: `pip install -e ".[gui]"`. Без `pip install` скрипты запускаются через `scripts/.venv/bin/python scripts/read_telemetry.py`.
-
-Для последующих примеров используй `scripts/.venv/bin/python` вместо `python3`, либо активируй окружение: `source scripts/.venv/bin/activate` (Linux/macOS). В Windows интерпретатор находится в `scripts\.venv\Scripts\python.exe`. Обычная запись CSV и JSON работают и без tomlkit; он нужен для TOML.
+Далее все примеры предполагают текущий каталог `scripts`. Обёртки `requirements.txt`, `requirements-gui.txt` и `requirements-model.txt` тоже рассчитаны на этот каталог. В Windows интерпретатор находится в `.venv\Scripts\python.exe`. Обычная запись CSV и JSON работают без tomlkit; он нужен для TOML.
 
 ## Графический чтец (GUI)
 
 Тот же приём телеметрии, но с графиком в реальном времени. Нужны PyQt6 и pyqtgraph:
 
 ```sh
-# из корня проекта
-scripts/.venv/bin/python -m pip install -e "./scripts[gui]"
-
-# из каталога scripts
 .venv/bin/python -m pip install -e ".[gui]"
+.venv/bin/python -m gui --profile profiles/oven-template.toml
+# Либо после установки пакета:
+.venv/bin/heating-gui --profile profiles/oven-template.toml
 ```
 
-Запуск установленной команды, модуля из каталога `scripts` или `python -m scripts.gui` из корня проекта:
+Без `--profile` открывается `profiles/oven.toml`, если он существует, иначе настройки по умолчанию.
 
-```sh
-scripts/.venv/bin/heating-gui --profile scripts/profiles/oven-template.toml
-# либо
-cd scripts && .venv/bin/python -m gui --profile profiles/oven-template.toml
-```
+Окно: сплошные кривые — измеренные `h1_temp_c`/`h2_temp_c`, пунктир цвета канала — цели калибровки `h1_target_c`/`h2_target_c`, серый пунктир — план точек прогрева, точеная линия — потолочная температура. Статус-строка показывает порт, число отсчётов, скорость приёма, измеренную температуру, цель (`245.50 °C → 250 °C`), состояние выходов и коды ошибок прошивки (`датчик`, `перегрев`, `flash`, `профиль`). Пустой `h2_temp_c` означает неисправный датчик: кривая H2 не рисуется, в статусе будет «ошибка датчика». Сброс `uptime_ms` отмечается вертикальной линией «сброс».
 
-Без `--profile` открывается `scripts/profiles/oven.toml`, если он существует, иначе настройки по умолчанию.
-
-Окно: кривые `H1` и `H2`, пунктир — план точек прогрева, точеная линия — потолочная температура. Статус-строка показывает порт, число отсчётов, скорость приёма, текущие температуры, состояние выходов и коды ошибок прошивки (`датчик`, `перегрев`, `flash`). Сброс `uptime_ms` отмечается вертикальной линией «сброс».
-
-- **Печь → Параметры печи…** — порт (список обновляется кнопкой), скорость, шаблон имени CSV, название и ID печи, потолочная температура, галочки и уставки `H1`/`H2`, таблица точек прогрева.
-- **Печь → Прочитать/Записать настройки** — обмен `HT1 GET`/`HT1 SET` из [`controller_link.py`](controller_link.py). Запись идёт во flash с обратным чтением; `BUSY` означает, что нагрев не остановлен, `STATE` — ошибку контроллера или LCD.
+- **Печь → Параметры печи…** — порт (список обновляется кнопкой), скорость, шаблон имени CSV, название и ID печи, потолочная температура, галочки и цели калибровки `H1`/`H2`, таблица точек прогрева.
+- **Печь → Прочитать/Записать настройки** — обмен `HT1 GET2`/`HT1 SET2` (при модели — `MSET2`) из [`controller_link.py`](controller_link.py). Запись идёт во flash с обратным чтением; `BUSY` означает, что нагрев не остановлен, `STATE` — ошибку контроллера или LCD.
 - **Файл → Экспорт CSV…** — снимок принятых отсчётов в формате CLI: `received_at_utc` плюс все 16 столбцов прошивки. Такой файл сразу принимается `--analyze`, `--check-run` и `--fit-profile`. Существующие файлы не перезаписываются.
 - **Запись на диск** — при нажатии «Подключиться» сразу создаётся файл по шаблону `[gui] csv` (по умолчанию `logs/gui-{timestamp}.csv`); каждая принятая строка дописывается и сбрасывается на диск, как в CLI. Если имя занято, добавляется `-2`, `-3`, поэтому прежние записи не перезаписываются. Ошибка порта или диска останавливает запись, но уже принятые строки остаются в файле. Экспорт делает отдельную копию через [`export_copy_path()`](gui/config.py:177).
 - **Файл → Открыть/Сохранить** — один TOML на печь. Секции `[calibration]`, `[channels.hardware]`, `analysis`, `thermal_model`, `sound`, `data_output` GUI не редактирует, но сохраняет и комментарии тоже.
 
-Потолочная температура ограничивает **только шкалу графика**. Пуск, остановка и аварийное отключение выполняются самой прошивкой: `TRIP_C = 270 °C`, контроль датчика, LCD и таймаута. В протоколе `HT1` нет удалённого пуска или стоп-команды, поэтому GUI не может ни запустить, ни аварийно остановить нагрев. Точки прогрева — план на ПК: прошивка исполняет одну уставку на канал, поэтому ступеньки только рисуются и хранятся в TOML.
+Потолочная температура ограничивает **только шкалу графика**. Ограничения на запись по температуре нет: принимается весь физический диапазон датчика `0–1023.75 °C`, поэтому выбег выше цели 250 °C (например, 270 °C из-за инерции) попадает и в CSV, и в память графика. При включённом «Y авто» шкала расширяется выше потолка, чтобы не обрезать кривую; при выключенном значения выше потолка уходят за пределы вида, но запись не останавливается. Пуск, остановка и аварийное отключение выполняются самой прошивкой: `TRIP_C = 300 °C`, контроль датчика, LCD и таймаута. В протоколе `HT1` нет удалённого пуска или стоп-команды, поэтому GUI не может ни запустить, ни аварийно остановить нагрев. Точки прогрева — план на ПК: прошивка исполняет одну цель на канал, поэтому ступеньки только рисуются и хранятся в TOML.
+
+В редакторе канала «Период ШИМ» задаёт окно 1–10 секунд; по умолчанию 2 с. Это настройка регулятора Profile On, отдельная от коэффициентов тепловой модели. На панели контроллера она называется `PWM period`. В TOML — `pwm_period_s`; чтение с новой прошивки возвращает его через GET2, старая поддерживает прежние поля. При малой мощности некоторые окна могут быть пустыми: доля интервала 250 мс накапливается и переносится вперёд.
 
 Пример файла печи:
 
@@ -65,6 +52,7 @@ enabled = true
 target_c = 120
 minutes = 30 # 0 = без таймера
 lead_s = 60
+pwm_period_s = 2 # 1–10 с; действует при Profile On
 
 [[channels]]
 channel = 2
@@ -72,6 +60,7 @@ enabled = false
 target_c = 60
 minutes = 0
 lead_s = 0
+pwm_period_s = 2
 
 [[heating_points]]
 temperature_c = 80.0
@@ -85,20 +74,20 @@ minutes = 20
 [gui]
 port = "/dev/ttyACM0" # Нет ключа или пусто — автоопределение
 baud = 115200
-csv = "logs/{oven}-{timestamp}.csv" # Подстановки: {oven}, {id}, {timestamp}
+csv = "logs/{oven}_{target_c}-{timestamp}.csv" # {oven}, {id}, {target_c}, {timestamp}
 ```
 
-`gui.csv` — шаблон имени автофайла. Подстановки: `{oven}` — название печи, приведённое к имени файла, `{id}` — `oven.id`, `{timestamp}` — `ГГГГММДД-ЧЧММСС`. Относительный путь считается от корня проекта, абсолютный используется как есть; расширение обязано быть `.csv`. При совпадении имени GUI добавляет `-2`, `-3` и так далее, поэтому старые записи не перезаписываются. Экспорт предлагает рядом копию с суффиксом `-export`.
+`gui.csv` — шаблон имени автофайла, по умолчанию `logs/{oven}_{target_c}-{timestamp}.csv`. Подстановки: `{oven}` — название печи, приведённое к имени файла, `{id}` — `oven.id`, `{target_c}` — наибольшая цель калибровки среди каналов независимо от галочек «включён», `{timestamp}` — `ГГГГММДД-ЧЧММСС`. Относительный путь считается от каталога запуска `scripts/`: путь `logs/...` указывает на `scripts/logs/...`. Абсолютный путь используется как есть; расширение обязано быть `.csv`. При совпадении имени GUI добавляет `-2`, `-3` и так далее, поэтому старые записи не перезаписываются. Экспорт предлагает рядом копию с суффиксом `-export`.
 
 Отсчёты одновременно попадают в память для графика и в созданный CSV, поэтому запись переживает обрыв связи и закрытие окна. Если файл не удалось открыть, запись не начинается: иначе данные остались бы только в памяти. При выходе с отсчётами, не попавшими ни в автофайл, ни в экспорт, программа предложит сохранить их.
 
 Скрипт автоматически выбирает единственный DAPLink, либо единственный USB–UART, и создаёт новый файл `logs/heating-ДАТА-ВРЕМЯ.csv` в каталоге проекта. На текущем подключении DAPLink доступен как `/dev/ttyACM0`. Порт и имя файла можно задать явно:
 
 ```sh
-python3 scripts/read_telemetry.py --port /dev/ttyACM0 --output logs/inertia-01.csv
+.venv/bin/python read_telemetry.py --port /dev/ttyACM0 --output logs/inertia-01.csv
 ```
 
-Список портов: `python3 scripts/read_telemetry.py --list-ports`. В Windows укажи, например, `--port COM3`. Для постоянного имени порта в Linux можно использовать путь из `/dev/serial/by-id/`.
+Список портов: `.venv/bin/python read_telemetry.py --list-ports`. В Windows укажи, например, `--port COM3`. Для постоянного имени порта в Linux можно использовать путь из `/dev/serial/by-id/`.
 
 Подключение с уровнями 3,3 В: `J3.2 (TX)` → RX программатора/адаптера, `J3.1` или `J3.3` → GND. Включи на контроллере `Options → Data output → On`. Параметры порта — 115200, 8N1, без управления потоком. Закрой монитор PlatformIO и другие программы, читающие этот же порт.
 
@@ -113,8 +102,8 @@ CSV содержит столбец `received_at_utc` с временем при
 ## Расчёт упреждения по записи
 
 ```sh
-python3 scripts/read_telemetry.py --analyze logs/inertia-04.csv
-python3 scripts/read_telemetry.py --analyze logs/inertia-04.csv --save-profile scripts/profiles/next.toml
+.venv/bin/python read_telemetry.py --analyze logs/inertia-04.csv
+.venv/bin/python read_telemetry.py --analyze logs/inertia-04.csv --save-profile profiles/next.toml
 ```
 
 Анализатор ищет переходы выхода из ON в OFF, температуру отключения, максимум после него и задержку до максимума. Для расчёта нужен опыт с `Lead=0`: нагрев до уставки, отключение и достаточно длинная запись остывания. Для законченного участка он оценивает `Lead` как величину выбега, делённую на скорость роста температуры перед отключением. Скорость рассчитывается линейной регрессией по последним 10 секундам до отключения.
@@ -125,6 +114,16 @@ python3 scripts/read_telemetry.py --analyze logs/inertia-04.csv --save-profile s
 
 Для `inertia-04.csv` получено: отключение при 100,00 °C, наблюдавшийся максимум 167,50 °C через 195,25 с, скорость перед отключением около 0,703 °C/с. Начальная оценка `Lead=97 с` сохранена в [profiles/inertia-04.json](profiles/inertia-04.json).
 
+## Проверка USART без записи настроек
+
+Закрой другие программы, читающие порт. Из `scripts/` выполни:
+
+```sh
+.venv/bin/python read_telemetry.py --probe
+```
+
+Проверка отправляет только GET и MGET и показывает число принятых байт/строк телеметрии и наличие ответов. Она не меняет настройки, не пишет flash и не запускает нагрев. Если GET отвечает, а MGET нет, проверь обновление прошивки и наличие `Options → Heater 01 → Profile`. Если телеметрия приходит, но обе команды молчат, проверь обратный провод: TX адаптера → J3.4 (PA10 / RX контроллера), общий GND и приём команд в прошивке. Один успешный приём телеметрии не проверяет обратное направление. Для явного выбора порта добавь `--port /dev/ttyACM0`.
+
 ## Чтение и загрузка настроек
 
 Сначала обнови прошивку через SWD: новая версия поддерживает приём команд USART. Для обратной линии добавь **TX программатора → J3.4 (RX, PA10)**; связь TX платы → RX программатора и общая земля остаются нужны. Используются уровни 3,3 В.
@@ -132,8 +131,8 @@ python3 scripts/read_telemetry.py --analyze logs/inertia-04.csv --save-profile s
 Останови сеанс нагрева кнопкой контроллера и закрой Python-чтец/монитор PIO перед обменом настройками:
 
 ```sh
-python3 scripts/read_telemetry.py --read-profile scripts/profiles/before.toml
-python3 scripts/read_telemetry.py --upload-profile scripts/profiles/aluminium-disk-447g.toml
+.venv/bin/python read_telemetry.py --read-profile profiles/before.toml
+.venv/bin/python read_telemetry.py --upload-profile profiles/aluminium-disk-447g.toml
 ```
 
 `--read-profile` сохраняет текущие настройки обоих каналов, Sound и Data output. `--upload-profile` сначала читает настройки, меняет только указанные в профиле поля, записывает их во flash, затем читает обратно и сверяет. Пример TOML с ручным значением упреждения:
@@ -155,16 +154,16 @@ lead_s = 60 # Упреждение, секунды
 Можно хранить отдельный TOML каждой печи. [oven-template.toml](profiles/oven-template.toml) — шаблон, [aluminium-disk-447g.toml](profiles/aluminium-disk-447g.toml) — паспорт первой плиты с измеренными 50,8 Ом и массой алюминиевого диска 0,447 кг.
 
 ```sh
-python3 scripts/read_telemetry.py --describe-profile scripts/profiles/aluminium-disk-447g.toml
-python3 scripts/read_telemetry.py --upload-profile scripts/profiles/aluminium-disk-447g.toml
+.venv/bin/python read_telemetry.py --describe-profile profiles/aluminium-disk-447g.toml
+.venv/bin/python read_telemetry.py --upload-profile profiles/aluminium-disk-447g.toml
 ```
 
-Таблицы `[oven]`, `[calibration]` и `[channels.hardware]` хранят название, условия опыта, массу, материал, сопротивление, мощность и крепление датчика. Физические данные сейчас служат паспортом; в прошивку передаются только настройки Enable/Time/Temp/Lead, Sound и Data output. Они не превращают текущий `Lead` в универсальную тепловую модель. Рекомендуемый следующий этап описан в [THERMAL_CALIBRATION.md](THERMAL_CALIBRATION.md).
+Таблицы `[oven]`, `[calibration]` и `[channels.hardware]` хранят название, условия опыта, массу, материал, сопротивление, мощность и крепление датчика. При наличии `[thermal_model]` загрузчик передаёт физические коэффициенты и диапазон модели вместе с обычными настройками одной командой MSET (MSET2 при наличии `pwm_period_s`). Паспорт, исходные CSV, таблица расчётных точек и комментарии остаются на ПК. Подробности — в [THERMAL_CALIBRATION.md](THERMAL_CALIBRATION.md).
 
 Для чтения действующих настроек обратно с сохранением паспорта и комментариев используй исходный TOML как шаблон, а результат сохраняй в новый файл:
 
 ```sh
-python3 scripts/read_telemetry.py --read-profile scripts/profiles/plate-readback.toml --template scripts/profiles/aluminium-disk-447g.toml
+.venv/bin/python read_telemetry.py --read-profile profiles/plate-readback.toml --template profiles/aluminium-disk-447g.toml
 ```
 
 Имя печи, физические данные и комментарии берутся из шаблона на ПК: текущая прошивка их не хранит. Значения настроек приходят из контроллера. При обновлении каналы сопоставляются по номеру, поэтому их порядок и комментарии сохраняются. Автоматически вычисляемая таблица `analysis` пересоздаётся; ручные заметки пиши в `oven`, `calibration` или `channels.hardware`.
@@ -172,8 +171,8 @@ python3 scripts/read_telemetry.py --read-profile scripts/profiles/plate-readback
 Расчёт в TOML и перенос старого JSON:
 
 ```sh
-python3 scripts/read_telemetry.py --analyze logs/inertia-04.csv --save-profile scripts/profiles/new-fit.toml --template scripts/profiles/aluminium-disk-447g.toml
-python3 scripts/read_telemetry.py --convert-profile scripts/profiles/inertia-04.json --save-profile scripts/profiles/inertia-04.toml
+.venv/bin/python read_telemetry.py --analyze logs/inertia-04.csv --save-profile profiles/new-fit.toml --template profiles/aluminium-disk-447g.toml
+.venv/bin/python read_telemetry.py --convert-profile profiles/inertia-04.json --save-profile profiles/inertia-04.toml
 ```
 
 У TOML нет `null`: неизвестные значения в автоматически вычисляемом отчёте опускаются. Незавершённый расчёт по-прежнему помечен `complete=false` и не загружается. Старые JSON-профили остаются совместимыми. Существующие файлы не перезаписываются.
@@ -183,22 +182,30 @@ python3 scripts/read_telemetry.py --convert-profile scripts/profiles/inertia-04.
 Новый `--fit-profile` совместно подбирает параметры нагревателя/диска с конвективными и радиационными потерями. Он использует разгон, выбег, остывание и повторные включения. Поддерживаются холодные и тёплые старты. Порядок съёма, проверки и формирования TOML подробно описан в [CALIBRATION_RUNS.md](CALIBRATION_RUNS.md).
 
 ```sh
-scripts/.venv/bin/python -m pip install -r scripts/requirements-model.txt
-scripts/.venv/bin/python scripts/read_telemetry.py --fit-profile logs/cal-100.csv logs/cal-150.csv --template scripts/profiles/aluminium-disk-447g.toml --ambient-c 25 --voltage 230 --save-profile scripts/profiles/plate-model.toml
+.venv/bin/python -m pip install -r requirements-model.txt
+.venv/bin/python read_telemetry.py --fit-profile logs/cal-100.csv logs/cal-150.csv --template profiles/aluminium-disk-447g.toml --ambient-c 25 --voltage 230 --save-profile profiles/plate-model.toml
 ```
 
 Укажи реальные исходные температуру воздуха и напряжение; можно заменить оценку мощности параметром `--power-w`. Несколько CSV совместно определяют одну модель. `--validation-run` добавляет отдельный проверочный опыт. Файл содержит расчётную поверхность упреждения по уставке и скорости роста, а рядом сохраняются график и CSV предсказаний.
 
-Прошивка с одним Lead пока не исполняет `thermal_model`; загрузчик явно отклоняет такой файл. Совместный расчёт на ПК и исполнение нового регулятора в STM32 — разные этапы. Текущая версия прошивки допускает уставки до 250 °C и аварийно отключает выходы при 270 °C.
+### Короткие провалы и скачки от помех
+
+Добавь `--despike` к `--check-run` для предварительной проверки или к `--fit-profile` для подбора с исключением коротких температурных выбросов. По умолчанию фильтр выключен. Исходные CSV и вся история команд нагревателю сохраняются: температура в отмеченных точках исключается из невязки модели, но не заменяется интерполированным значением. Работа датчика, аварийная защита прошивки и запись GUI не меняются.
+
+Фильтр оценивает локальный наклон по медианам слева и справа в окне ±15 секунд, оставляя зазор ±2 секунды вокруг проверяемой точки. Отклонение должно превышать одновременно 3 °C и шесть робастных оценок уровня шума. Исключаются только ограниченные с двух сторон эпизоды длительностью до 10 секунд. Долгие изменения температуры и непроверяемые края записи сохраняются. Это диагностический алгоритм для медленных тепловых процессов; исключённые точки нужно просматривать на графике. Пропавшие температуры, сбросы времени и работа второго нагревателя по-прежнему отклоняются, а не исправляются фильтром.
+
+В отчёте исключённые точки отмечены красными крестиками; `excluded-temperatures.csv` содержит файл, номер строки, время и исходное значение каждой точки. В `predictions.csv` добавлен признак `temperature_accepted`. TOML хранит параметры фильтра, число исключений и ошибки как по принятым точкам, так и по всем исходным наблюдениям (`raw_rmse_c`, `raw_max_error_c`). Отдельные измерительные выбросы не должны маскировать ошибку самой тепловой модели.
+
+Прошивка с `Profile` исполняет `thermal_model` типа `heater_disk_convection_radiation_v1`. Python сначала проверяет MGET, затем атомарно загружает настройки и модель через MSET/MSET2 и сверяет оба обратных чтения. Старую прошивку перед этим нужно обновить: в один Lead модель не преобразуется. Уставки — до 250 °C и в пределах модели; аварийное отключение — 300 °C. См. [порядок пробного запуска](../firmware/README.md#загрузка-тепловой-модели).
 
 Проверки без подключения платы:
 
 ```sh
-scripts/.venv/bin/python -m unittest discover -s scripts/tests -v
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 Тесты GUI используют `QT_QPA_PLATFORM=offscreen` и пропускаются, если PyQt6 или pyqtgraph не установлены:
 
 ```sh
-QT_QPA_PLATFORM=offscreen scripts/.venv/bin/python -m unittest discover -s scripts/tests -v
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest discover -s tests -v
 ```

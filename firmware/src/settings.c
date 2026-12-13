@@ -2,7 +2,10 @@
 #include "stm32f1xx_hal.h"
 #include <string.h>
 
-enum { V1_WORDS = 10, V2_WORDS = 11, V3_WORDS = 12, WORDS = 14, COMMIT = 0x4854 };
+enum { V1_WORDS = 10, V2_WORDS = 11, V3_WORDS = 12, V4_WORDS = 14,
+       MODEL_WORDS = 3 + 2 * MODEL_PARAMETERS,
+       V5_WORDS = V4_WORDS + HEATER_COUNT * MODEL_WORDS,
+       WORDS = V5_WORDS + HEATER_COUNT, COMMIT = 0x4854 };
 static const uint32_t pages[] = { 0x0800F800U, 0x0800FC00U };
 static int current_page = -1;
 static uint16_t sequence;
@@ -20,14 +23,16 @@ static uint16_t checksum(const uint16_t *words, unsigned count)
 }
 
 static bool decode(const uint16_t *words, HeaterSettings *settings, bool *sound,
-                   bool *data_output)
+                   bool *data_output, ThermalModel *models)
 {
     unsigned count;
     switch (words[0]) {
     case 1: count = V1_WORDS; break;
     case 2: count = V2_WORDS; break;
     case 3: count = V3_WORDS; break;
-    case 4: count = WORDS; break;
+    case 4: count = V4_WORDS; break;
+    case 5: count = V5_WORDS; break;
+    case 6: count = WORDS; break;
     default: return false;
     }
     if (words[count - 1] != COMMIT || words[count - 2] != checksum(words, count - 2)
@@ -42,19 +47,32 @@ static bool decode(const uint16_t *words, HeaterSettings *settings, bool *sound,
             || fields[2] < MIN_TARGET || fields[2] > MAX_TARGET) {
             return false;
         }
-        unsigned lead = count == WORDS ? words[10 + i] : 0;
+        unsigned lead = count >= V4_WORDS ? words[10 + i] : 0;
         if (lead > MAX_LEAD_SECONDS) return false;
-        settings[i] = (HeaterSettings){ fields[0], fields[1], fields[2], lead };
+        unsigned period = count == WORDS ? words[V5_WORDS - 2 + i] : DEFAULT_PWM_PERIOD_S;
+        if (period < 1 || period > MAX_PWM_PERIOD_S) return false;
+        settings[i] = (HeaterSettings){ fields[0], fields[1], fields[2], lead, period };
+        memset(&models[i], 0, sizeof models[i]);
+        if (count >= V5_WORDS) {
+            const uint16_t *record = &words[12 + MODEL_WORDS * i];
+            models[i].enabled = record[0];
+            models[i].tag = record[1] | ((uint32_t)record[2] << 16);
+            for (unsigned j = 0; j < MODEL_PARAMETERS; ++j) {
+                models[i].value[j] = record[3 + 2 * j] | ((uint32_t)record[4 + 2 * j] << 16);
+            }
+            if (!model_valid(&models[i]) || !model_target_valid(&models[i], fields[2])) return false;
+        }
     }
     *sound = count == V1_WORDS || words[8] != 0;
     *data_output = count >= V3_WORDS && words[9] != 0;
     return true;
 }
 
-void settings_load(HeaterSettings *settings, bool *sound, bool *data_output)
+void settings_load(HeaterSettings *settings, bool *sound, bool *data_output, ThermalModel *models)
 {
+    memset(models, 0, HEATER_COUNT * sizeof *models);
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
-        settings[i] = (HeaterSettings){ 0, 10, 100, 0 };
+        settings[i] = (HeaterSettings){ 0, 10, 100, 0, DEFAULT_PWM_PERIOD_S };
     }
 
     *sound = true;
@@ -62,11 +80,13 @@ void settings_load(HeaterSettings *settings, bool *sound, bool *data_output)
     for (unsigned page = 0; page < sizeof pages / sizeof pages[0]; ++page) {
         const uint16_t *words = (const uint16_t *)pages[page];
         HeaterSettings candidate[HEATER_COUNT];
+        ThermalModel candidate_models[HEATER_COUNT];
         bool candidate_sound;
         bool candidate_data_output;
-        if (decode(words, candidate, &candidate_sound, &candidate_data_output)
+        if (decode(words, candidate, &candidate_sound, &candidate_data_output, candidate_models)
             && (current_page < 0 || (uint16_t)(words[1] - sequence) == 1)) {
             memcpy(settings, candidate, sizeof candidate);
+            memcpy(models, candidate_models, sizeof candidate_models);
             *sound = candidate_sound;
             *data_output = candidate_data_output;
             current_page = (int)page;
@@ -75,14 +95,25 @@ void settings_load(HeaterSettings *settings, bool *sound, bool *data_output)
     }
 }
 
-bool settings_save(const HeaterSettings *settings, bool sound, bool data_output)
+bool settings_save(const HeaterSettings *settings, bool sound, bool data_output, const ThermalModel *models)
 {
-    uint16_t words[WORDS] = { 4, sequence + 1 };
+    uint16_t words[WORDS] = { 6, sequence + 1 };
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
+        if (!model_valid(&models[i]) || !model_target_valid(&models[i], settings[i].degrees)) return false;
+        if (settings[i].pwm_period_s < 1 || settings[i].pwm_period_s > MAX_PWM_PERIOD_S) return false;
         words[2 + 3 * i] = settings[i].enabled;
         words[3 + 3 * i] = settings[i].minutes;
         words[4 + 3 * i] = settings[i].degrees;
         words[10 + i] = settings[i].lead_seconds;
+        words[V5_WORDS - 2 + i] = settings[i].pwm_period_s;
+        uint16_t *record = &words[12 + MODEL_WORDS * i];
+        record[0] = models[i].enabled;
+        record[1] = (uint16_t)models[i].tag;
+        record[2] = (uint16_t)(models[i].tag >> 16);
+        for (unsigned j = 0; j < MODEL_PARAMETERS; ++j) {
+            record[3 + 2 * j] = (uint16_t)models[i].value[j];
+            record[4 + 2 * j] = (uint16_t)(models[i].value[j] >> 16);
+        }
     }
     words[8] = sound;
     words[9] = data_output;

@@ -1,4 +1,4 @@
-"""Entry point: ``python -m gui`` from scripts/ or ``python -m scripts.gui`` from the root."""
+"""Entry point: ``.venv/bin/python -m gui`` from scripts/."""
 
 import sys
 

@@ -5,8 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from scripts import controller_link as link
-from scripts import profile_io
+import controller_link as link
+import profile_io
 
 
 TEMPLATE = '''# Мой комментарий о печи

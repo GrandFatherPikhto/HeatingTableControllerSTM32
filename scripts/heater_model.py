@@ -4,7 +4,7 @@ Ch*dTh = P*u - G*(Th-Td) - Kh*(Th-Ta)
 Cd*dTd = G*(Th-Td) - Kd*(Td-Ta) - Kr*((Td+273.15)**4-(Ta+273.15)**4)
 
 The measured node is the disk. Fit and validation are separate; generated cutoff
-tables describe a cold-start reference experiment, not a universal switch point.
+tables depend on both target temperature and the current rate of temperature rise.
 """
 
 from dataclasses import dataclass
@@ -22,6 +22,49 @@ PARAMETERS = ("heater_capacity_j_k", "contact_w_k", "heater_loss_w_k",
 LOWER = np.array([20, 0.05, 0.01, 0.01, 1e-13])
 UPPER = np.array([50000, 500, 100, 30, 1e-8])
 
+TEMPERATURE_FILTER = {
+    "kind": "local_linear_short_transients_v1",
+    "window_s": 15.0, "guard_s": 2.0, "minimum_deviation_c": 3.0,
+    "noise_factor": 6.0, "maximum_duration_s": 10.0,
+}
+
+
+def temperature_outliers(time, temperature):
+    """Flag short excursions from a robust local trend, without replacing data.
+
+    Two side windows estimate the local ramp; their detrended MAD estimates noise.
+    The guard interval keeps a short disturbance out of its own reference. Long
+    excursions, unbracketed endpoints and sustained steps are deliberately kept.
+    This is an offline diagnostic, never a filter for firmware safety decisions.
+    """
+    settings = TEMPERATURE_FILTER
+    window, guard = settings["window_s"], settings["guard_s"]
+    boundaries = [np.searchsorted(time, time + offset, side=side)
+                  for offset, side in ((-window, "left"), (-guard, "right"),
+                                       (guard, "left"), (window, "right"))]
+    candidate = np.zeros(len(time), dtype=bool)
+    for i, (l0, l1, r0, r1) in enumerate(zip(*boundaries)):
+        if l1 - l0 < 3 or r1 - r0 < 3:
+            continue
+        left, right = temperature[l0:l1], temperature[r0:r1]
+        lt, rt = np.median(time[l0:l1]), np.median(time[r0:r1])
+        ly, ry = np.median(left), np.median(right)
+        slope = (ry - ly) / (rt - lt)
+        reference = ly + slope * (time[i] - lt)
+        residual = np.r_[left - (ly + slope * (time[l0:l1] - lt)),
+                         right - (ly + slope * (time[r0:r1] - lt))]
+        sigma = 1.4826 * np.median(np.abs(residual - np.median(residual)))
+        threshold = max(settings["minimum_deviation_c"], settings["noise_factor"] * sigma)
+        candidate[i] = abs(temperature[i] - reference) > threshold
+    accepted = np.zeros_like(candidate)
+    edges = np.diff(np.r_[False, candidate, False].astype(int))
+    interval = float(np.median(np.diff(time))) if len(time) > 1 else 0
+    for start, end in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+        if (start > 0 and end < len(time)
+                and time[end - 1] - time[start] + interval <= settings["maximum_duration_s"]):
+            accepted[start:end] = True
+    return accepted
+
 
 @dataclass
 class Experiment:
@@ -38,10 +81,13 @@ class Experiment:
     cold_start: bool
     has_cooldown: bool
     has_coast: bool
+    outliers: np.ndarray
+    observation_valid: np.ndarray
+    despike: bool
 
 
 def read_experiment(path: Path, channel: int, ambient: float | None = None,
-                    step: float = 0.5) -> Experiment:
+                    step: float = 0.5, *, despike: bool = False) -> Experiment:
     raw = path.read_bytes()
     if raw and not raw.endswith(b"\n"):
         raise ValueError(f"{path}: запись ещё содержит неполную последнюю строку; останови чтец")
@@ -64,27 +110,36 @@ def read_experiment(path: Path, channel: int, ambient: float | None = None,
     if np.any(delta <= 0) or np.any(delta > 2):
         raise ValueError(f"{path}: сброс времени или пропуск данных более 2 секунд")
     time -= time[0]
+    outliers = temperature_outliers(time, temperature) if despike else np.zeros(len(time), dtype=bool)
+    if np.count_nonzero(outliers) > len(time) * 0.1:
+        raise ValueError(f"{path}: фильтр отметил более 10% температур; проверь датчик и запись")
+    good = ~outliers
     active = np.flatnonzero(output)
     if not len(active) or np.all(output):
         raise ValueError(f"{path}: нужны участки и включённого, и выключенного нагревателя")
-    baseline = temperature[:active[0]]
+    baseline = temperature[:active[0]][good[:active[0]]]
     if ambient is None:
         raise ValueError("Укажи температуру воздуха через --ambient-c или calibration.ambient_c")
     room = float(ambient)
     if not math.isfinite(room) or room <= -273.15:
         raise ValueError("Некорректная температура воздуха")
-    cold = bool(time[active[0]] >= 20 and abs(float(np.median(baseline)) - room) <= 3
+    cold = bool(len(baseline) and time[active[0]] >= 20 and abs(float(np.median(baseline)) - room) <= 3
                 and abs(float(np.median(baseline[-20:]) - np.median(baseline[:20]))) <= 1)
-    peak = int(np.argmax(temperature))
+    peak = int(np.flatnonzero(good)[np.argmax(temperature[good])])
     cooldown = bool(not output[-1] and time[-1] - time[peak] >= 30
-                    and float(np.median(temperature[-20:])) <= room + 5)
+                    and np.any(good[-20:])
+                    and float(np.median(temperature[-20:][good[-20:]])) <= room + 5)
     coast = False
     for off in np.flatnonzero(np.diff(output) == -1) + 1:
         following_on = np.flatnonzero(output[off:] == 1)
         end = off + int(following_on[0]) if len(following_on) else len(output)
-        maximum = off + int(np.argmax(temperature[off:end]))
+        valid = np.flatnonzero(good[off:end]) + off
+        tail = temperature[max(off, end - 20):end][good[max(off, end - 20):end]]
+        if not len(valid) or not len(tail):
+            continue
+        maximum = int(valid[np.argmax(temperature[valid])])
         if (time[end - 1] - time[maximum] >= 30
-                and np.median(temperature[max(off, end - 20):end]) <= temperature[maximum] - 5):
+                and np.median(tail) <= temperature[maximum] - 5):
             coast = True
     switches = time[np.flatnonzero(np.diff(output)) + 1]
     grid = np.unique(np.r_[np.arange(0, time[-1], step), switches, time[-1]])
@@ -94,7 +149,8 @@ def read_experiment(path: Path, channel: int, ambient: float | None = None,
         if time[index] - time[indices[-1]] >= 1 or index == len(time) - 1:
             indices.append(index)
     return Experiment(path, hashlib.sha256(raw).hexdigest(), time, temperature, output, room,
-                      grid, grid_output, time[indices], temperature[indices], cold, cooldown, coast)
+                      grid, grid_output, time[indices], temperature[indices], cold, cooldown, coast,
+                      outliers, good[indices], despike)
 
 
 def step_model(heater, disk, dt, on, parameters, capacity, power, ambient):
@@ -139,8 +195,9 @@ def identify(experiments, capacity, power, progress=None):
         parameters = np.exp(log_parameters[:5])
         initials = dict(zip(warm, log_parameters[5:] * 100))
         return np.concatenate([
-            (simulate(run, parameters, capacity, power, initials.get(index))[1] - run.observation_temp)
-            / math.sqrt(len(run.observation_temp)) for index, run in enumerate(experiments)
+            (simulate(run, parameters, capacity, power, initials.get(index))[1]
+             - run.observation_temp)[run.observation_valid]
+            / math.sqrt(np.count_nonzero(run.observation_valid)) for index, run in enumerate(experiments)
         ])
     seeds = ([500, 5, 1, 0.3, 2e-10], [1500, 15, 3, 0.6, 8e-10],
              [3000, 30, 5, 1, 1.5e-9])
@@ -178,8 +235,8 @@ def validation_initial(run, parameters, capacity, power):
     if run.cold_start:
         return float(run.temperature[0]), 0
     # Only the initial 20 s estimate the hidden state; the rest remains held out.
-    mask = run.observation_time <= 20
-    if np.count_nonzero(~mask) < 30:
+    mask = (run.observation_time <= 20) & run.observation_valid
+    if np.count_nonzero(mask) < 5 or np.count_nonzero((run.observation_time > 20) & run.observation_valid) < 30:
         raise ValueError(f"{run.path}: слишком короткая запись для независимой проверки тёплого старта")
     def error(initial):
         predicted = simulate(run, parameters, capacity, power, initial)[1]
@@ -190,9 +247,12 @@ def validation_initial(run, parameters, capacity, power):
 
 
 def run_metrics(run, predicted, initialization_s=0):
-    mask = run.observation_time >= initialization_s
+    raw_mask = run.observation_time >= initialization_s
+    mask = raw_mask & run.observation_valid
     error = predicted[mask] - run.observation_temp[mask]
-    actual_peak = int(np.argmax(run.observation_temp))
+    raw_error = predicted[raw_mask] - run.observation_temp[raw_mask]
+    good = ~run.outliers
+    actual_peak = int(np.flatnonzero(good)[np.argmax(run.temperature[good])])
     predicted_peak = int(np.argmax(predicted))
     return {"source_csv": str(run.path), "sha256": run.sha256,
             "ambient_c": run.ambient, "initialization_s": initialization_s,
@@ -200,11 +260,16 @@ def run_metrics(run, predicted, initialization_s=0):
             "has_coast": run.has_coast,
             "rmse_c": float(np.sqrt(np.mean(error**2))),
             "max_error_c": float(np.max(np.abs(error))),
-            "measured_peak_c": float(np.max(run.observation_temp)),
+            "raw_rmse_c": float(np.sqrt(np.mean(raw_error**2))),
+            "raw_max_error_c": float(np.max(np.abs(raw_error))),
+            "total_temperature_samples": len(run.time),
+            "excluded_temperature_samples": int(np.count_nonzero(run.outliers)),
+            "measured_peak_c": float(np.max(run.temperature[good])),
+            "raw_measured_peak_c": float(np.max(run.temperature)),
             "predicted_peak_c": float(np.max(predicted)),
-            "peak_time_error_s": float(run.observation_time[predicted_peak] - run.observation_time[actual_peak]),
-            "min_measured_c": float(np.min(run.temperature)),
-            "max_measured_c": float(np.max(run.temperature))}
+            "peak_time_error_s": float(run.observation_time[predicted_peak] - run.time[actual_peak]),
+            "min_measured_c": float(np.min(run.temperature[good])),
+            "max_measured_c": float(np.max(run.temperature[good]))}
 
 
 def cutoff_table(parameters, capacity, power, ambient, targets,
@@ -254,7 +319,7 @@ def cutoff_table(parameters, capacity, power, ambient, targets,
 
 
 def build_profile(profile, paths, validation_paths, channel, voltage=None, power_w=None,
-                  ambient=None, report_dir=None, progress=None):
+                  ambient=None, report_dir=None, progress=None, *, despike=False):
     import copy
     from datetime import datetime, timezone
     item = next((item for item in profile.get("channels", []) if item["channel"] == channel), None)
@@ -280,8 +345,11 @@ def build_profile(profile, paths, validation_paths, channel, voltage=None, power
             or (voltage is not None and (not math.isfinite(voltage) or voltage <= 0))):
         raise ValueError("Масса, теплоёмкость, напряжение и мощность должны быть положительными")
     ambient = ambient if ambient is not None else profile.get("calibration", {}).get("ambient_c")
-    fit = [read_experiment(Path(path), channel, ambient) for path in paths]
-    validation = [read_experiment(Path(path), channel, ambient) for path in validation_paths]
+    fit = [read_experiment(Path(path), channel, ambient, despike=despike) for path in paths]
+    validation = [read_experiment(Path(path), channel, ambient, despike=despike) for path in validation_paths]
+    if progress and despike:
+        for run in fit + validation:
+            progress(f"Фильтр {run.path.name}: исключено {np.count_nonzero(run.outliers)}/{len(run.time)} температур")
     if {run.sha256 for run in fit} & {run.sha256 for run in validation}:
         raise ValueError("Проверочная запись не должна участвовать в подборе")
     if report_dir and report_dir.exists() and any(report_dir.iterdir()):
@@ -299,8 +367,8 @@ def build_profile(profile, paths, validation_paths, channel, voltage=None, power
         metric["initial_heater_c"] = initial
         validation_metrics.append(metric)
         all_runs.append((run, "validation", initial))
-    measured_min = min(float(np.min(run.temperature)) for run in fit)
-    measured_max = max(float(np.max(run.temperature)) for run in fit)
+    measured_min = min(float(np.min(run.temperature[~run.outliers])) for run in fit)
+    measured_max = max(float(np.max(run.temperature[~run.outliers])) for run in fit)
     calibration = profile.get("calibration", {})
     minimum = float(calibration.get("requested_min_c", 100))
     maximum = float(calibration.get("requested_max_c", 250))
@@ -332,10 +400,11 @@ def build_profile(profile, paths, validation_paths, channel, voltage=None, power
     result["thermal_model"] = {
         "kind": "heater_disk_convection_radiation_v1", "channel": channel,
         "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "firmware_compatible": False,
-        "note": "Параметры модели и расчётная таблица T/скорость. Прошивка HT1 с одним Lead их не исполняет.",
+        "firmware_compatible": bool(30 <= minimum < maximum <= 250),
+        "note": "Двухузловая модель для регулятора Profile; требуется прошивка с HT1 MSET/MGET.",
         "disk_capacity_j_k": capacity, "input_power_w": float(power), "power_source": power_source,
         "reference_ambient_c": float(ambient),
+        "temperature_filter": dict(TEMPERATURE_FILTER) if despike else {"kind": "none"},
         "parameters": dict(zip(PARAMETERS, map(float, parameters))),
         "identification": info, "training_runs": fit_metrics, "validation_runs": validation_metrics,
         "independent_validation_passed": passed,
@@ -356,10 +425,16 @@ def write_report(directory, runs, parameters, capacity, power):
     directory.mkdir(parents=True, exist_ok=True)
     figure, axes = plt.subplots(len(runs), 2, figsize=(13, 3.4 * len(runs)), squeeze=False)
     records = []
+    excluded = []
     for index, (run, role, initial) in enumerate(runs):
         heater, disk = simulate(run, parameters, capacity, power, initial)
         metric = run_metrics(run, disk)
         axes[index, 0].plot(run.time / 60, run.temperature, color="black", alpha=0.55, label="Measured disk")
+        if np.any(run.outliers):
+            axes[index, 0].scatter(run.time[run.outliers] / 60, run.temperature[run.outliers],
+                                   color="red", marker="x", s=12, label="Excluded transients", zorder=4)
+            excluded.extend((str(run.path), int(i + 2), float(run.time[i]), float(run.temperature[i]))
+                            for i in np.flatnonzero(run.outliers))
         axes[index, 0].plot(run.observation_time / 60, disk, label="Model disk")
         axes[index, 0].plot(run.observation_time / 60, heater, "--", alpha=0.6, label="Estimated heater")
         axes[index, 0].set(title=f"{role}: {run.path.name}; RMSE={metric['rmse_c']:.2f} C",
@@ -369,12 +444,18 @@ def write_report(directory, runs, parameters, capacity, power):
         axes[index, 1].set(xlabel="Time, min", ylabel="Output", ylim=(-0.1, 1.1))
         for axis in axes[index]:
             axis.grid(alpha=0.3)
-        for time, measured, h, d in zip(run.observation_time, run.observation_temp, heater, disk):
-            records.append((str(run.path), role, time, measured, d, h))
+        for time, measured, h, d, valid in zip(run.observation_time, run.observation_temp, heater, disk,
+                                               run.observation_valid):
+            records.append((str(run.path), role, time, measured, d, h, int(valid)))
     figure.tight_layout()
     figure.savefig(directory / "model-fit.png", dpi=150)
     plt.close(figure)
     with (directory / "predictions.csv").open("x", encoding="utf-8", newline="") as output:
         writer = csv.writer(output)
-        writer.writerow(("source_csv", "role", "time_s", "measured_disk_c", "model_disk_c", "model_heater_c"))
+        writer.writerow(("source_csv", "role", "time_s", "measured_disk_c", "model_disk_c", "model_heater_c",
+                         "temperature_accepted"))
         writer.writerows(records)
+    with (directory / "excluded-temperatures.csv").open("x", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(("source_csv", "csv_line", "time_s", "measured_disk_c"))
+        writer.writerows(excluded)
