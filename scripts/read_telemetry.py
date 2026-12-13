@@ -374,7 +374,7 @@ def main(argv=None) -> int:
             with serial.Serial(port, args.baud, timeout=0.2, write_timeout=1,
                                xonxoff=False, rtscts=False, dsrdtr=False) as stream:
                 config = (link.upload_profile(stream, profile) if profile is not None
-                          else link.read_profile(stream, args.channel))
+                          else link.read_profile(stream, args.channel, include_programs=True))
             if args.read_profile:
                 link.save_profile(args.read_profile, config, args.template)
                 print(f"Настройки сохранены: {args.read_profile}")
@@ -391,6 +391,9 @@ def main(argv=None) -> int:
                 print(f"H{model['channel']}: Profile={'On' if model['control_enabled'] else 'Off'}, "
                       f"tag={model['controller_tag']:08x}, "
                       f"диапазон {model['control_min_c']:g}–{model['control_max_c']:g} C")
+            if "programs" in config:
+                print(f"Программы: {', '.join(p['name'] for p in config['programs']) or 'нет'}; "
+                      f"выбор={config['selected_program']} (0=Manual)")
             return 0
         output_path = args.output or (
             Path(__file__).resolve().parent / "logs"

@@ -13,7 +13,7 @@ max_temp_c = 250.0
 status = "not_calibrated" # Это не подтверждение точности регулирования.
 load_description = "Укажи диск и типовую рабочую нагрузку"
 requested_min_c = 30.0
-requested_max_c = 200.0
+requested_max_c = 270.0
 # ambient_c = 25.0
 # validated_min_c = ... # Заполнять только после независимой проверки модели.
 # validated_max_c = ...
@@ -29,12 +29,12 @@ lead_s = 0 # 0 — обычный термостат. Укажи оценку п
 # target_c = 100
 enabled = true
 minutes = 0
-target_c = 100
+target_c = 240
 
 [channels.hardware]
 sensor_mount = "Укажи место и способ крепления термопары"
-# material = "aluminium" # Материал диска, а не обязательно нагревателя.
-# disk_mass_kg = ...
+material = "aluminium" # Материал диска, а не обязательно нагревателя.
+disk_mass_kg = 0.47
 # heater_mass_kg = ... # Отдельно от массы лежащего на нагревателе диска.
 # heater_resistance_ohm = ...
 # resistance_reference_c = ... # Температура, при которой измерялось сопротивление.

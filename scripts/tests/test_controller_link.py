@@ -86,6 +86,33 @@ class ProfileTests(unittest.TestCase):
     def test_crc_golden_vector(self):
         self.assertEqual(link.crc16(b"123456789"), 0x4B37)
 
+    def test_bundle_crc_golden_and_id_is_pc_only(self):
+        profile = {
+            "version": 1,
+            "channels": [
+                {"channel": 1, "enabled": False, "minutes": 10, "target_c": 100,
+                 "lead_s": 0, "pwm_period_s": 2},
+                {"channel": 2, "enabled": False, "minutes": 10, "target_c": 100,
+                 "lead_s": 0, "pwm_period_s": 2},
+            ],
+            "sound": True,
+            "data_output": False,
+            "programs": [],
+        }
+        self.assertEqual(link.bundle_crc(profile), 964036268)
+        with_id = copy.deepcopy(profile)
+        with_id["programs"] = [{
+            "id": "b1656e20-c823-4a4e-9a4c-81c532af7a40",
+            "name": "Photores80", "channel": 1, "pwm_period_s": 2,
+            "steps": [{"target_c": 80, "hold_min": 0}],
+        }]
+        without_id = copy.deepcopy(with_id)
+        without_id["programs"][0].pop("id")
+        self.assertEqual(link.bundle_crc(with_id), link.bundle_crc(without_id))
+        self.assertNotIn("id", link.wire_programs(with_id["programs"])[0])
+        self.assertEqual(link.normalize_programs(with_id["programs"])[0]["id"],
+                         "b1656e20-c823-4a4e-9a4c-81c532af7a40")
+
     def test_partial_upload_preserves_existing_settings(self):
         controller = Controller()
         before = controller.values.copy()
@@ -216,6 +243,201 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(result["channels"][1]["pwm_period_s"], 2)
         self.assertEqual(link.read_profile(controller), result)
 
+    def test_drying_setpoints_and_model_range(self):
+        controller = Controller()
+        for target in (50, 80, 250):
+            config = link.upload_profile(controller, {
+                "version": 1, "channels": [{"channel": 1, "target_c": target}],
+            })
+            self.assertEqual(config["channels"][0]["target_c"], target)
+        with patch.object(link, "get_config") as get:
+            with self.assertRaises(ValueError):
+                link.upload_profile(controller, {
+                    "version": 1, "channels": [{"channel": 1, "target_c": 49}],
+                })
+            get.assert_not_called()
+        profile = model_profile()
+        profile["thermal_model"]["control_min_c"] = 50
+        profile["channels"][0]["target_c"] = 80
+        config = link.upload_profile(controller, profile)
+        self.assertEqual(config["thermal_model"]["control_min_c"], 50)
+        self.assertEqual(config["channels"][0]["target_c"], 80)
+        profile["thermal_model"]["control_min_c"] = 49
+        with patch.object(link, "get_config") as get:
+            with self.assertRaises(ValueError):
+                link.upload_profile(controller, profile)
+            get.assert_not_called()
+
+
+class DiagStream:
+    """CRC-valid DIAG reply for the public client parser."""
+
+    def __init__(self, channel, values):
+        self.channel = channel
+        self.values = values
+        self.pending = bytearray()
+
+    @property
+    def in_waiting(self):
+        return len(self.pending)
+
+    def write(self, message):
+        payload, _checksum = message.strip().rsplit(b" ", 1)
+        request_id = payload.decode().split()[2]
+        reply = (f"HT1 DIAG {request_id} {self.channel} "
+                 + " ".join(map(str, self.values)))
+        self.pending.extend(link.frame(reply))
+        return len(message)
+
+    def flush(self):
+        pass
+
+    def read(self, size):
+        chunk = bytes(self.pending[:size])
+        del self.pending[:size]
+        return chunk
+
+
+class ControlSemanticsTests(unittest.TestCase):
+    state = {"revision": 1, "active_hash": 0, "saved_hash": 0, "dirty": 0,
+             "ram": 0, "token": 0, "received_mask": 0}
+    caps = {"protocol": 3, "schema": 3, "features": 255}
+
+    def test_stop_is_sent_before_any_read(self):
+        calls = []
+
+        def exchange(stream, operation, values=(), timeout=5, **kwargs):
+            calls.append(operation)
+            return None
+
+        with patch.object(link, "exchange", side_effect=exchange), \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 0, "lcd_ok": 1}), \
+                patch.object(link, "info", side_effect=AssertionError("INFO must not run")):
+            result = link.stop_session(object(), caps=self.caps)
+        self.assertEqual(calls, ["STOP"])
+        self.assertTrue(result["ack"])
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["running"], 0)
+
+    def test_stop_ack_lost_but_status_proves_off(self):
+        with patch.object(link, "exchange", side_effect=TimeoutError("ACK lost")), \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 0, "lcd_ok": 1}):
+            result = link.stop_session(object(), caps=self.caps)
+        self.assertFalse(result["ack"])
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["running"], 0)
+
+    def test_stop_status_lost_is_not_proof_of_shutdown(self):
+        with patch.object(link, "exchange", return_value=None), \
+                patch.object(link, "status", side_effect=TimeoutError("STATUS lost")):
+            result = link.stop_session(object(), caps=self.caps)
+        self.assertTrue(result["ack"])
+        self.assertFalse(result["verified"])
+        self.assertIsNone(result["running"])
+
+    def test_stop_works_with_fault_and_bad_lcd(self):
+        with patch.object(link, "exchange", return_value=None) as exchange, \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 1, "lcd_ok": 0}):
+            result = link.stop_session(object(), caps=self.caps)
+        exchange.assert_called_once()
+        self.assertEqual(exchange.call_args.args[1], "STOP")
+        self.assertEqual(result["fault"], 1)
+        self.assertFalse(result["lcd_ok"])
+
+    def test_diag_parses_channel_and_quarters(self):
+        values = [320, -1, -1, -1, 0, 320, 0, 1, 1, 0, 12345]
+        reading = link.diag(DiagStream(2, values), 2, timeout=0.2)
+        self.assertEqual(reading["channel"], 2)
+        self.assertEqual(reading["raw_q"], 320)
+        self.assertEqual(reading["raw_c"], 80.0)
+        self.assertEqual(reading["target_c"], 80.0)
+        self.assertTrue(reading["model_enabled"])
+        with self.assertRaises(ValueError):
+            link.diag(DiagStream(1, values), 2, timeout=0.2)
+
+    def test_lost_final_ack_is_reconciled_and_cabort_is_not_rollback(self):
+        profile = model_profile()
+        programs = link.wire_programs(profile.get("programs", []))
+        expected = link.bundle_crc(profile)
+        filled = {"revision": 2, "active_hash": expected, "saved_hash": expected,
+                  "dirty": 0, "ram": 0, "token": 0, "received_mask": 0}
+        states = [dict(self.state), dict(filled), dict(filled)]
+        operations = []
+        token = {}
+
+        def exchange(stream, operation, values=(), timeout=5, **kwargs):
+            operations.append(operation)
+            if operation == "CBEGIN":
+                token["value"] = values[0]
+                return None
+            if operation == "CCHECK":
+                return token["value"], expected, (1 << (3 + len(programs))) - 1
+            if operation in ("CAPPLY", "CCOMMIT"):
+                raise TimeoutError("final ACK lost")
+            return None
+
+        with patch.object(link, "exchange", side_effect=exchange), \
+                patch.object(link, "config_state", side_effect=states), \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 0, "lcd_ok": 1}), \
+                patch.object(link, "read_programs", return_value={
+                    "programs": programs, "selected_program": 0}):
+            result = link.upload_bundle(object(), profile, mode="save", caps=self.caps)
+        self.assertTrue(result["reconciled"])
+        self.assertFalse(result["ack"])
+        self.assertEqual(result["state"]["saved_hash"], expected)
+        self.assertNotIn("CABORT", operations)
+
+    def test_unconfirmed_final_state_is_unknown_not_rollback(self):
+        profile = model_profile()
+        programs = link.wire_programs(profile.get("programs", []))
+        expected = link.bundle_crc(profile)
+        operations = []
+        token = {}
+
+        def exchange(stream, operation, values=(), timeout=5, **kwargs):
+            operations.append(operation)
+            if operation == "CBEGIN":
+                token["value"] = values[0]
+                return None
+            if operation == "CCHECK":
+                return token["value"], expected, (1 << (3 + len(programs))) - 1
+            if operation in ("CAPPLY", "CCOMMIT"):
+                raise TimeoutError("final ACK lost")
+            return None
+
+        with patch.object(link, "exchange", side_effect=exchange), \
+                patch.object(link, "config_state", side_effect=[dict(self.state),
+                                                                 dict(self.state)]), \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 0, "lcd_ok": 1}):
+            with self.assertRaises(link.LinkResultUnknown):
+                link.upload_bundle(object(), profile, mode="save", caps=self.caps)
+        self.assertNotIn("CABORT", operations)
+
+    def test_interrupted_upload_does_not_delay_stop_with_cabort(self):
+        profile = model_profile()
+        operations = []
+
+        class Interrupted:
+            interrupted = True
+
+        def exchange(stream, operation, values=(), timeout=5, **kwargs):
+            operations.append(operation)
+            raise RuntimeError("STOP interrupted the upload")
+
+        with patch.object(link, "exchange", side_effect=exchange), \
+                patch.object(link, "config_state", return_value=dict(self.state)), \
+                patch.object(link, "status", return_value={
+                    "running": 0, "fault": 0, "lcd_ok": 1}):
+            with self.assertRaises(RuntimeError):
+                link.upload_bundle(Interrupted(), profile, mode="apply", caps=self.caps)
+        self.assertEqual(operations, ["CBEGIN"])
+        self.assertNotIn("CABORT", operations)
+
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("cc"), "Requires Linux and cc")
 class FirmwareProtocolTests(unittest.TestCase):
@@ -265,6 +487,44 @@ class FirmwareProtocolTests(unittest.TestCase):
                     config = link.upload_profile(bridge, fitted)
                     self.assertEqual(config["channels"][0]["pwm_period_s"], 3)
                     self.assertEqual(link.read_profile(bridge), config)
+                    # Low drying targets must reach the real MCU parser with the
+                    # expanded model range; changing the GUI alone is insufficient.
+                    fitted["thermal_model"]["control_min_c"] = 50
+                    for target in (80, 50):
+                        fitted["channels"][0]["target_c"] = target
+                        config = link.upload_profile(bridge, fitted)
+                        self.assertEqual(config["channels"][0]["target_c"], target)
+                        self.assertEqual(config["thermal_model"]["control_min_c"], 50)
+                        self.assertEqual(link.read_profile(bridge), config)
+                    with self.assertRaisesRegex(RuntimeError, "диапазона"):
+                        link.exchange(bridge, "SET", [0, 10, 49, 0, 0, 10, 100, 0, 1, 0])
+                    self.assertEqual(link.read_profile(bridge), config)
+                    # The complete named bank is transferred and verified using
+                    # real firmware commands, including a four-step program.
+                    programs = [
+                        {"name": "Photores80", "channel": 1, "pwm_period_s": 2,
+                         "steps": [{"target_c": 80, "hold_min": 0}]},
+                        {"name": "Metall160", "channel": 1, "pwm_period_s": 2,
+                         "steps": [{"target_c": 60, "hold_min": 15},
+                                   {"target_c": 160, "hold_min": 15}]},
+                        {"name": "FourSteps", "channel": 1, "pwm_period_s": 3,
+                         "steps": [{"target_c": t, "hold_min": 1} for t in (50, 80, 160, 240)]},
+                    ]
+                    fitted["programs"] = programs
+                    config = link.upload_profile(bridge, fitted)
+                    self.assertEqual(config["programs"], link.wire_programs(programs))
+                    self.assertEqual(config["selected_program"], 0)
+                    self.assertEqual(link.read_profile(bridge, include_programs=True), config)
+                    # Incomplete atomic staging leaves the active library intact.
+                    revision = link.config_state(bridge)["revision"]
+                    link.exchange(bridge, "CBEGIN", [555, 3, 2, revision])
+                    link.exchange(bridge, "CPROG", [555, 1, "Partial", 1, 2, 1, 15, 300, 8])
+                    link.exchange(bridge, "CSTEP", [555, 1, 1, 80, 0, 100, 0, 20])
+                    with self.assertRaisesRegex(RuntimeError, "не все"):
+                        link.exchange(bridge, "CCHECK", [555])
+                    link.exchange(bridge, "CABORT", [555])
+                    self.assertEqual(link.read_programs(bridge)["programs"], link.wire_programs(programs))
+                    fitted.pop("programs")
                     # A second channel model must preserve the first channel model.
                     second = copy.deepcopy(fitted)
                     second["thermal_model"]["channel"] = 2

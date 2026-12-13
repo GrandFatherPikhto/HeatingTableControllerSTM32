@@ -400,7 +400,7 @@ def build_profile(profile, paths, validation_paths, channel, voltage=None, power
     result["thermal_model"] = {
         "kind": "heater_disk_convection_radiation_v1", "channel": channel,
         "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "firmware_compatible": bool(30 <= minimum < maximum <= 250),
+        "firmware_compatible": bool(50 <= minimum < maximum <= 250),
         "note": "Двухузловая модель для регулятора Profile; требуется прошивка с HT1 MSET/MGET.",
         "disk_capacity_j_k": capacity, "input_power_w": float(power), "power_source": power_source,
         "reference_ambient_c": float(ambient),

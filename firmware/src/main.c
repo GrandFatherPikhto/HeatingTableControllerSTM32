@@ -6,7 +6,7 @@
 
 enum { SAMPLE_MS = POWER_PACKET_MS, HYSTERESIS_QUARTERS = 8, LCD_COLUMNS = 16 };
 enum { MENU_BEEP_MS = 35, START_BEEP_MS = 120, STOP_BEEP_MS = 650 };
-typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT, DATA_EDIT } Screen;
+typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT, DATA_EDIT, PROGRAM_SELECT } Screen;
 typedef enum { NO_CLICK, SHORT_CLICK, LONG_CLICK } Click;
 typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT, MODEL_FAULT } Fault;
 
@@ -34,6 +34,31 @@ static unsigned selection;
 static unsigned channel;
 static unsigned option;
 static int draft;
+static unsigned program_cursor, program_stage;
+static uint32_t program_hold_ms, program_sample_ms;
+static bool program_previous_band;
+
+enum { STOP_NONE, STOP_LOCAL, STOP_REMOTE, STOP_DONE, STOP_FAULT, STOP_LINK };
+typedef struct {
+    ControllerConfiguration saved, draft;
+    uint32_t revision, hash, saved_hash;
+    unsigned observed_selection;
+    bool initialized, ram, draft_open;
+    uint32_t draft_token, draft_revision, draft_mask, draft_ms;
+    uint32_t draft_steps[(PROGRAM_STEPS + 31) / 32];
+    uint32_t arm_counter, armed_token, armed_revision, armed_hash;
+    unsigned arm_request;
+    uint32_t last_start_token, last_session, last_mode, last_lease;
+    uint32_t run_sequence, run_session, mode, lease_ms, renewed_ms;
+    unsigned stop_reason;
+} ControlInterface;
+static ControlInterface control;
+static void control_reset(void);
+static void control_refresh(void);
+static void control_tick(uint32_t now);
+static bool persist_configuration(const HeaterSettings *heaters, bool new_sound, bool new_data,
+                                  const ThermalModel *new_models, const ProgramBank *bank);
+
 static char desired[2][LCD_COLUMNS + 1];
 static char displayed[2][LCD_COLUMNS];
 static char command_reply[160];
@@ -112,9 +137,42 @@ static void set_output(unsigned i, bool on)
     energized[i] = on;
 }
 
+static const HeatingProgram *selected_program(void)
+{
+    return program_bank.selected && program_bank.selected <= program_bank.count
+        ? &program_bank.items[program_bank.selected - 1] : NULL;
+}
+
+static HeaterSettings active_config(unsigned i)
+{
+    HeaterSettings config = settings[i];
+    const HeatingProgram *p = selected_program();
+    if (p) {
+        config.enabled = p->channel == i + 1;
+        config.minutes = 0; /* Program timing starts at temperature, separately. */
+        if (config.enabled) {
+            config.degrees = program_step(&program_bank, p, program_stage < p->step_count ? program_stage : 0)->degrees;
+            config.pwm_period_s = p->pwm_period_s;
+        }
+    }
+    return config;
+}
+
+static bool program_model_valid(const HeatingProgram *p)
+{
+    const ThermalModel *m = &models[p->channel - 1];
+    if (!model_valid(m)) return false;
+    for (unsigned i = 0; i < p->step_count; ++i)
+        if (!model_target_valid(m, program_step(&program_bank, p, i)->degrees)) return false;
+    return true;
+}
+
 static void stop(void)
 {
     running = false;
+    control.mode = control.lease_ms = control.armed_token = 0;
+    control.stop_reason = completed ? STOP_DONE : STOP_LOCAL;
+    program_previous_band = false;
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
         set_output(i, false);
         model_control_reset(&model_states[i]);
@@ -134,20 +192,28 @@ static void trip(Fault reason, unsigned i)
     stop();
     fault = reason;
     fault_channel = i;
+    control.stop_reason = STOP_FAULT;
 }
 
 static void start(void)
 {
+    const HeatingProgram *p = selected_program();
+    if (p && !program_model_valid(p)) { trip(MODEL_FAULT, p->channel - 1); return; }
+    program_stage = 0;
+    program_hold_ms = 0;
+    program_sample_ms = HAL_GetTick();
+    program_previous_band = false;
     bool enabled = false;
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
-        if (!settings[i].enabled) continue;
+        HeaterSettings config = active_config(i);
+        if (!config.enabled) continue;
         enabled = true;
         Fault reason = temperature_fault(i);
         if (reason != NO_FAULT) {
             trip(reason, i);
             return;
         }
-        if (!model_valid(&models[i]) || !model_target_valid(&models[i], settings[i].degrees)) {
+        if (!model_valid(&models[i]) || !model_target_valid(&models[i], config.degrees)) {
             trip(MODEL_FAULT, i);
             return;
         }
@@ -158,6 +224,9 @@ static void start(void)
         for (unsigned i = 0; i < HEATER_COUNT; ++i) model_control_reset(&model_states[i]);
         completed = false;
         running = true;
+        control.armed_token = control.mode = control.lease_ms = control.run_session = 0;
+        control.stop_reason = STOP_NONE;
+        ++control.run_sequence;
         beep(START_BEEP_MS);
     }
 }
@@ -167,14 +236,15 @@ static void regulate(void)
     bool active = false;
     bool just_expired = false;
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
-        if (!settings[i].enabled) continue;
+        HeaterSettings config = active_config(i);
+        if (!config.enabled) { set_output(i, false); continue; }
         Fault reason = temperature_fault(i);
         if (reason != NO_FAULT) {
             trip(reason, i);
             return;
         }
-        if (!expired[i] && settings[i].minutes
-            && elapsed_ms >= settings[i].minutes * 60000UL) {
+        if (!expired[i] && config.minutes
+            && elapsed_ms >= config.minutes * 60000UL) {
             just_expired = true;
             expired[i] = true;
         }
@@ -184,18 +254,28 @@ static void regulate(void)
             continue;
         }
         active = true;
-        int target = settings[i].degrees * 4;
+        int target = config.degrees * 4;
         int threshold = energized[i] ? target : target - HYSTERESIS_QUARTERS + 1;
         int predicted = temperature[i];
         if (models[i].enabled) {
-            if (!model_target_valid(&models[i], settings[i].degrees)) {
+            if (!model_target_valid(&models[i], config.degrees)) {
                 trip(MODEL_FAULT, i);
                 return;
             }
-            set_output(i, model_power_output(&model_states[i], &models[i], settings[i].degrees, settings[i].pwm_period_s));
+            const HeatingProgram *p = selected_program();
+            ControlTuning tuning = {0};
+            if (p) {
+                tuning = p->tuning;
+                const ProgramStep *step = program_step(&program_bank, p, program_stage);
+                tuning.value[T_MAX_POWER] = step->max_power_pct;
+                tuning.value[T_RAMP_DELTA] = step->ramp_cutoff_delta_c;
+                tuning.value[T_APPROACH_POWER] = step->approach_power_pct;
+            }
+            set_output(i, model_power_output_tuned(&model_states[i], &models[i], config.degrees,
+                                                   config.pwm_period_s, &tuning));
             continue;
         } else if (temperature_rate[i] > 0) {
-            predicted += (int32_t)((int64_t)temperature_rate[i] * settings[i].lead_seconds / 1000);
+            predicted += (int32_t)((int64_t)temperature_rate[i] * config.lead_seconds / 1000);
         }
         set_output(i, predicted < threshold);
     }
@@ -203,6 +283,37 @@ static void regulate(void)
     if (!active) {
         completed = true;
         stop();
+    }
+}
+
+/* Called once per fresh sensor sample. Time outside the band never counts. */
+static void program_tick(uint32_t now)
+{
+    const HeatingProgram *p = selected_program();
+    if (!running || !p) return;
+    unsigned channel_index = p->channel - 1;
+    uint32_t dt = now - program_sample_ms;
+    program_sample_ms = now;
+    int error = temperature[channel_index] - program_step(&program_bank, p, program_stage)->degrees * 4;
+    bool band = temperature[channel_index] >= 0 && error >= -PROGRAM_BAND_QUARTERS
+        && error <= PROGRAM_BAND_QUARTERS
+        && (!models[channel_index].enabled || model_states[channel_index].reliable);
+    if (band && program_previous_band && dt <= 1000) program_hold_ms += dt;
+    program_previous_band = band;
+    unsigned minutes = program_step(&program_bank, p, program_stage)->minutes;
+    if (!minutes || program_hold_ms < minutes * 60000UL) return;
+    if (program_stage + 1 >= p->step_count) {
+        completed = true;
+        expired[channel_index] = true;
+        stop();
+        beep(STOP_BEEP_MS);
+    } else {
+        ++program_stage;
+        program_hold_ms = 0;
+        program_previous_band = false;
+        set_output(channel_index, false);
+        model_control_reset(&model_states[channel_index]);
+        beep(START_BEEP_MS);
     }
 }
 
@@ -284,16 +395,39 @@ static bool command_settings(const char **cursor, HeaterSettings *candidate,
     return true;
 }
 
+static bool command_name(const char **cursor, char *name)
+{
+    const char *p = *cursor;
+    if (*p == ' ') ++p;
+    unsigned length = 0;
+    while (*p && *p != ' ') {
+        char c = *p++;
+        if (length >= PROGRAM_NAME || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+        name[length++] = c;
+    }
+    name[length] = 0;
+    *cursor = p;
+    return length != 0;
+}
+
+#include "control_protocol.inc"
+
 static void handle_command(char *line)
 {
-    bool get2 = strncmp(line, "HT1 GET2 ", 9) == 0;
-    bool set2 = strncmp(line, "HT1 SET2 ", 9) == 0;
-    bool mset2 = strncmp(line, "HT1 MSET2 ", 10) == 0;
-    bool get = get2 || strncmp(line, "HT1 GET ", 8) == 0;
-    bool mget = strncmp(line, "HT1 MGET ", 9) == 0;
-    bool mset = mset2 || strncmp(line, "HT1 MSET ", 9) == 0;
-    if (!get && !set2 && !mget && !mset && strncmp(line, "HT1 SET ", 8) != 0) return;
-    const char *cursor = line + (mset2 ? 10 : mget || mset || get2 || set2 ? 9 : 8);
+    if (strncmp(line, "HT1 ", 4)) return;
+    const char *space = strchr(line + 4, ' ');
+    if (!space || space - (line + 4) >= 16) return;
+    char operation[16] = {0};
+    memcpy(operation, line + 4, (size_t)(space - (line + 4)));
+    bool get2 = !strcmp(operation, "GET2"), set2 = !strcmp(operation, "SET2");
+    bool mset2 = !strcmp(operation, "MSET2");
+    bool get = get2 || !strcmp(operation, "GET"), mget = !strcmp(operation, "MGET");
+    bool mset = mset2 || !strcmp(operation, "MSET");
+    bool extended = control_command_known(operation);
+    if (!extended && !get && !set2
+            && !mget && !mset && strcmp(operation, "SET")) return;
+    const char *cursor = space + 1;
     unsigned id = 0, crc;
     if (!command_number(&cursor, 65535, &id)) {
         command_error(0, "FORMAT");
@@ -314,6 +448,11 @@ static void handle_command(char *line)
         command_error(id, "CRC");
         return;
     }
+    control_refresh();
+    if (extended) { control_command(operation, id, cursor); return; }
+    /* Old clients promise persistent writes. Do not silently persist or edit an
+     * experimental RAM configuration through legacy SET/MSET/PSET commands. */
+    if (control.ram && !get && !mget) { command_error(id, "RAM"); return; }
     if (mget || mset) {
         unsigned number;
         if (!command_number(&cursor, HEATER_COUNT, &number) || !number) {
@@ -361,13 +500,15 @@ static void handle_command(char *line)
         }
         if (running) { command_error(id, "BUSY"); return; }
         if (!lcd_ok || fault != NO_FAULT) { command_error(id, "STATE"); return; }
+        ProgramBank manual_bank = program_bank; manual_bank.selected = 0;
         bool changed = memcmp(candidate_models, models, sizeof models)
             || memcmp(candidate, settings, sizeof settings)
             || sound != candidate_sound || data_output != candidate_data;
-        if (changed && !settings_save(candidate, candidate_sound, candidate_data, candidate_models)) {
+        if (changed && !persist_configuration(candidate, candidate_sound, candidate_data, candidate_models, &manual_bank)) {
             trip(FLASH_FAULT, i);
             command_error(id, "FLASH"); return;
         }
+        program_bank = manual_bank;
         memcpy(settings, candidate, sizeof settings);
         memcpy(models, candidate_models, sizeof models);
         sound = candidate_sound;
@@ -417,13 +558,17 @@ static void handle_command(char *line)
             command_error(id, "RANGE"); return;
         }
     }
+    ProgramBank manual_bank = program_bank;
+    manual_bank.selected = 0;
     bool changed = memcmp(candidate, settings, sizeof candidate) != 0
-        || candidate_sound != sound || candidate_data != data_output;
-    if (changed && !settings_save(candidate, candidate_sound, candidate_data, models)) {
+        || candidate_sound != sound || candidate_data != data_output || program_bank.selected;
+    if (changed && !persist_configuration(candidate, candidate_sound, candidate_data, models, &manual_bank)) {
         trip(FLASH_FAULT, HEATER_COUNT);
         command_error(id, "FLASH");
         return;
     }
+    program_bank = manual_bank;
+    program_stage = program_hold_ms = 0;
     memcpy(settings, candidate, sizeof settings);
     sound = candidate_sound;
     data_output = candidate_data;
@@ -444,7 +589,6 @@ static void process_serial(void)
     static bool discard;
     if (reply_length) {
         if (serial_write(command_reply, reply_length)) reply_length = 0;
-        return;
     }
     /* Bound processing time even if the sender continuously floods RX. */
     for (unsigned budget = 0; budget < 32; ++budget) {
@@ -453,8 +597,9 @@ static void process_serial(void)
         if (byte == '\n') {
             if (!discard) {
                 line[used] = '\0';
-                handle_command(line);
-                if (reply_length >= 2) {
+                bool dispatch = !reply_length || strncmp(line, "HT1 STOP ", 9) == 0;
+                if (dispatch) handle_command(line);
+                if (dispatch && reply_length >= 2) {
                     reply_length -= 2; /* Replace CRLF with CRC and CRLF. */
                     command_reply[reply_length] = '\0';
                     unsigned crc = command_crc(command_reply);
@@ -502,7 +647,7 @@ static void save_edit(void)
         candidate_models[channel].enabled = draft;
         if (!model_valid(&candidate_models[channel])
                 || !model_target_valid(&candidate_models[channel], settings[channel].degrees)) return;
-        if (settings_save(settings, sound, data_output, candidate_models)) {
+        if (persist_configuration(settings, sound, data_output, candidate_models, &program_bank)) {
             memcpy(models, candidate_models, sizeof models);
             memset(&model_states[channel], 0, sizeof model_states[channel]);
         } else {
@@ -519,7 +664,7 @@ static void save_edit(void)
     case 3: candidate[channel].lead_seconds = draft; break;
     default: candidate[channel].pwm_period_s = draft; break;
     }
-    if (settings_save(candidate, sound, data_output, models)) {
+    if (persist_configuration(candidate, sound, data_output, models, &program_bank)) {
         memcpy(settings, candidate, sizeof candidate);
     } else {
         trip(FLASH_FAULT, channel);
@@ -546,15 +691,43 @@ static void handle_input(int step, Click click)
 
     switch (screen) {
     case HOME:
-        selection = wrap(selection, step, 2);
+        selection = wrap(selection, step, 3);
         if (click == SHORT_CLICK) {
             if (selection == 0) {
                 start();
-            } else {
+            } else if (selection == 1) {
                 channel = 0;
                 screen = CHANNEL;
+            } else {
+                program_cursor = program_bank.selected;
+                screen = PROGRAM_SELECT;
             }
         }
+        break;
+    case PROGRAM_SELECT:
+        program_cursor = wrap(program_cursor, step, program_bank.count + 1);
+        if (click == SHORT_CLICK) {
+            if (program_cursor && !program_model_valid(&program_bank.items[program_cursor - 1])) {
+                trip(MODEL_FAULT, program_bank.items[program_cursor - 1].channel - 1);
+                break;
+            }
+            ProgramBank candidate = program_bank;
+            candidate.selected = program_cursor;
+            if (candidate.selected != program_bank.selected
+                    && !persist_configuration(settings, sound, data_output, models, &candidate)) {
+                trip(FLASH_FAULT, HEATER_COUNT);
+                break;
+            }
+            program_bank = candidate;
+            program_stage = program_hold_ms = 0;
+            program_previous_band = false;
+            completed = false;
+            elapsed_ms = 0;
+            memset(expired, 0, sizeof expired);
+            screen = HOME;
+            selection = 0;
+        }
+        if (click == LONG_CLICK) { screen = HOME; selection = 2; }
         break;
     case CHANNEL:
         channel = wrap(channel, step, HEATER_COUNT + 2);
@@ -602,8 +775,8 @@ static void handle_input(int step, Click click)
         if (click == LONG_CLICK) {
             screen = CHANNEL;
             if (draft == *value) break;
-            if (settings_save(settings, editing_data ? sound : draft,
-                              editing_data ? draft : data_output, models)) {
+            if (persist_configuration(settings, editing_data ? sound : draft,
+                              editing_data ? draft : data_output, models, &program_bank)) {
                 *value = draft;
                 if (editing_data) telemetry_header = true;
                 if (!editing_data && !sound) {
@@ -650,6 +823,13 @@ static void draw(uint32_t display_ms)
         } else {
             snprintf(desired[1], sizeof desired[1], "Click to ack");
         }
+    } else if (!running && control.stop_reason == STOP_LINK && screen == HOME) {
+        snprintf(desired[0], sizeof desired[0], "Link timeout");
+        snprintf(desired[1], sizeof desired[1], "Click to start");
+    } else if (screen == PROGRAM_SELECT) {
+        snprintf(desired[0], sizeof desired[0], "Programs");
+        snprintf(desired[1], sizeof desired[1], ">%s", program_cursor
+            ? program_bank.items[program_cursor - 1].name : "Manual");
     } else if (screen == CHANNEL || screen == SOUND_EDIT || screen == DATA_EDIT) {
         snprintf(desired[0], sizeof desired[0], "Options");
         if (channel >= HEATER_COUNT) {
@@ -663,6 +843,9 @@ static void draw(uint32_t display_ms)
         }
     } else if (screen == OPTION || screen == EDIT) {
         show_options();
+    } else if (selection == 2) {
+        snprintf(desired[0], sizeof desired[0], ">Programs");
+        snprintf(desired[1], sizeof desired[1], " Click to choose");
     } else if (selection == 1) {
         snprintf(desired[0], sizeof desired[0], ">Options");
         snprintf(desired[1], sizeof desired[1], " Click to open");
@@ -679,14 +862,27 @@ static void draw(uint32_t display_ms)
                      status, (unsigned)(days > 9999 ? 9999 : days),
                      (unsigned)(seconds / 3600 % 24));
         }
-        unsigned i = ((running ? elapsed_ms : display_ms) / 10000) % HEATER_COUNT;
-        if (settings[0].enabled != settings[1].enabled) {
-            i = settings[0].enabled ? 0 : 1;
+        const HeatingProgram *p = selected_program();
+        if (p) {
+            if (running && elapsed_ms % 10000 >= 5000) {
+                unsigned minutes = program_step(&program_bank, p, program_stage)->minutes;
+                if (!program_previous_band) snprintf(desired[0], sizeof desired[0], "Ramp %uC", program_step(&program_bank, p, program_stage)->degrees);
+                else if (!minutes) snprintf(desired[0], sizeof desired[0], "Hold Inf");
+                else {
+                    unsigned left = (minutes * 60000UL - program_hold_ms + 999) / 1000;
+                    snprintf(desired[0], sizeof desired[0], "Hold %u:%02u", left / 60, left % 60);
+                }
+            } else if (completed) snprintf(desired[0], sizeof desired[0], "Done %.11s", p->name);
+            else snprintf(desired[0], sizeof desired[0], "%.8s %u/%u", p->name, program_stage+1, p->step_count);
         }
+        unsigned i = ((running ? elapsed_ms : display_ms) / 10000) % HEATER_COUNT;
+        HeaterSettings first = active_config(0), second = active_config(1);
+        if (first.enabled != second.enabled) i = first.enabled ? 0 : 1;
+        HeaterSettings config = active_config(i);
         char power_label[5];
         unsigned percent = model_states[i].power_permille / 10;
         snprintf(power_label, sizeof power_label, "P%u", percent > 100 ? 100 : percent);
-        const char *state = !settings[i].enabled ? "Off" :
+        const char *state = !config.enabled ? "Off" :
                             expired[i] ? "Done" : models[i].enabled ?
                             power_label : energized[i] ? "Heat" : "Idle";
         if (temperature[i] < 0) {
@@ -746,6 +942,7 @@ static void output_telemetry(uint64_t uptime_ms)
         }
     }
 
+    HeaterSettings first = active_config(0), second = active_config(1);
     char uptime[21], elapsed[21];
     char message[384];
     int length = snprintf(message, sizeof message,
@@ -753,9 +950,9 @@ static void output_telemetry(uint64_t uptime_ms)
         telemetry_header ? header : "", format_u64(uptime_ms, uptime),
         format_u64(elapsed_ms, elapsed), running, lcd_ok, (unsigned)fault,
         fault != NO_FAULT && fault_channel < HEATER_COUNT ? fault_channel + 1 : 0,
-        (unsigned)settings[0].enabled, (unsigned)settings[0].degrees,
+        (unsigned)first.enabled, (unsigned)first.degrees,
         temperatures[0], energized[0], expired[0],
-        (unsigned)settings[1].enabled, (unsigned)settings[1].degrees,
+        (unsigned)second.enabled, (unsigned)second.degrees,
         temperatures[1], energized[1], expired[1]);
     /* Drop a sample if TX is busy; control and sensor polling never wait for USART. */
     if (length > 0 && (unsigned)length < sizeof message
@@ -769,6 +966,7 @@ int main(void)
     board_init();
     watchdog_start();
     settings_load(settings, &sound, &data_output, models);
+    control_reset();
     lcd_ok = lcd_init();
 
     uint32_t previous = HAL_GetTick();
@@ -779,6 +977,7 @@ int main(void)
     for (;;) {
         uint32_t now = HAL_GetTick();
         update_buzzer(now);
+        control_tick(now);
         uint32_t delta = now - previous;
         previous = now;
         uptime_ms += delta;
@@ -801,6 +1000,10 @@ int main(void)
             Click click = button_click(pins, now);
             handle_input(step, click);
             if (running) regulate();
+            if (running && sampled) {
+                program_tick(now);
+                if (running) regulate();
+            }
 
             if (step || click != NO_CLICK || now - last_draw >= 100) {
                 last_draw = now;

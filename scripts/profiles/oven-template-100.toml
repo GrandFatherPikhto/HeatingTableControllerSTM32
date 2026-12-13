@@ -12,7 +12,7 @@ max_temp_c = 250.0
 [calibration]
 status = "not_calibrated" # Это не подтверждение точности регулирования.
 load_description = "Укажи диск и типовую рабочую нагрузку"
-requested_min_c = 30.0
+requested_min_c = 50.0
 requested_max_c = 200.0
 # ambient_c = 25.0
 # validated_min_c = ... # Заполнять только после независимой проверки модели.

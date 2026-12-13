@@ -8,6 +8,7 @@ controller restarts ``uptime_ms`` from zero, which is recorded as a marker.
 from dataclasses import dataclass
 from datetime import datetime
 import csv
+import json
 import math
 from pathlib import Path
 
@@ -138,6 +139,29 @@ class SessionBuffer:
             for received_at, values in self.rows:
                 writer.writerow((received_at, *values))
         return path
+
+
+class EventLog:
+    """JSON-lines sidecar: connection, commands, applied hash and program state."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._output = self.path.open("x", encoding="utf-8")
+
+    def write(self, event: str, **data) -> None:
+        if self._output is None:
+            return
+        payload = {"received_at_utc": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                   "event": event}
+        payload.update(data)
+        self._output.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+        self._output.flush()
+
+    def close(self) -> None:
+        output, self._output = self._output, None
+        if output is not None:
+            output.close()
 
 
 class CsvRecorder:

@@ -1,5 +1,6 @@
 #include "controller.h"
 #include <math.h>
+#include <stddef.h>
 
 /* Capacities J/K * 1000, conductances W/K * 1e6, radiation W/K^4 * 1e15,
  * power W * 1000, ambient kelvin * 1000, target bounds in quarter-degrees. */
@@ -145,10 +146,10 @@ void model_control_reset(ModelState *s)
     s->integral_rate = s->pwm_remainder = 0;
     s->power_permille = s->pwm_on_slots = 0;
     s->pwm_slot = 0;
-    s->control_seen = s->drive = false;
+    s->control_seen = s->drive = s->approaching = false;
 }
 
-static float requested_power(const Physics *p, const ModelState *s, float target)
+static float requested_power(const Physics *p, const ModelState *s, float target, const uint16_t *t)
 {
     /* Outer loop requests a disk ramp; inner loop supplies the required heater
      * energy. At equilibrium the command replenishes losses continuously. */
@@ -156,13 +157,20 @@ static float requested_power(const Physics *p, const ModelState *s, float target
     float flux = disk_loss(p, disk) + p->cd * ((target - disk) / 90 + s->integral_rate);
     float desired_heater = disk + flux / p->g;
     return p->g * (s->heater - disk) + p->kh * (s->heater - p->ambient)
-        + p->ch * (desired_heater - s->heater) / 15;
+        + p->ch * (desired_heater - s->heater) / t[T_HEATER_TIME];
 }
 
 bool model_power_output(ModelState *s, const ThermalModel *m, unsigned target_c, unsigned pwm_period_s)
 {
+    return model_power_output_tuned(s, m, target_c, pwm_period_s, NULL);
+}
+
+bool model_power_output_tuned(ModelState *s, const ThermalModel *m, unsigned target_c,
+                              unsigned pwm_period_s, const ControlTuning *tuning)
+{
+    const uint16_t *t = tuning_values(tuning);
     if (!s->reliable || !m->enabled || !model_valid(m) || !model_target_valid(m, target_c)
-            || pwm_period_s < 1 || pwm_period_s > MAX_PWM_PERIOD_S) {
+            || pwm_period_s < 1 || pwm_period_s > MAX_PWM_PERIOD_S || !tuning_valid(tuning)) {
         model_control_reset(s);
         return false;
     }
@@ -176,17 +184,24 @@ bool model_power_output(ModelState *s, const ThermalModel *m, unsigned target_c,
     s->control_seen = true;
     s->control_sample_ms = s->sampled_ms;
     Physics p = physics(m);
+    float cutoff = (float)target_c - t[T_RAMP_DELTA];
+    if (!t[T_RAMP_DELTA]) s->approaching = false;
+    else if (s->last_raw >= cutoff) s->approaching = true;
+    else if (s->last_raw < cutoff - 2) s->approaching = false;
+    unsigned cap = s->approaching ? t[T_APPROACH_POWER] : t[T_MAX_POWER];
+    float maximum = p.p * cap / 100;
+    if (!t[T_INTEGRAL_TIME]) s->integral_rate = 0;
     float error = target_c - s->feedback_disk;
-    float power = requested_power(&p, s, (float)target_c);
-    bool coast_limit = s->peak_quarters > (int)(target_c * 4 + 8);
+    float power = requested_power(&p, s, (float)target_c, t);
+    bool coast_limit = s->peak_quarters > (int)(target_c * 4 + t[T_COAST_QUARTERS]);
     /* Slow near-target correction, with saturation anti-windup. */
-    if (!coast_limit && absolute(error) <= 5
-            && ((power > 0 && power < p.p) || (power <= 0 && error > 0)
-                || (power >= p.p && error < 0))) {
-        s->integral_rate = bounded(s->integral_rate + error * dt / (90 * 300), -.1f, .1f);
-        power = requested_power(&p, s, (float)target_c);
+    if (t[T_INTEGRAL_TIME] && !coast_limit && absolute(error) <= 5
+            && ((power > 0 && power < maximum) || (power <= 0 && error > 0)
+                || (power >= maximum && error < 0))) {
+        s->integral_rate = bounded(s->integral_rate + error * dt / (90.0f * t[T_INTEGRAL_TIME]), -.1f, .1f);
+        power = requested_power(&p, s, (float)target_c, t);
     }
-    float duty = coast_limit ? 0 : bounded(power / p.p, 0, 1);
+    float duty = coast_limit ? 0 : bounded(power / p.p, 0, cap / 100.0f);
     s->power_permille = (unsigned)(duty * 1000 + .5f);
     s->pwm_slot = (s->pwm_slot + 1) % window_packets;
     if (s->pwm_slot == 0) {
@@ -195,6 +210,8 @@ bool model_power_output(ModelState *s, const ThermalModel *m, unsigned target_c,
         if (s->pwm_on_slots > window_packets) s->pwm_on_slots = window_packets;
         s->pwm_remainder = packets - s->pwm_on_slots;
     }
+    unsigned capped_slots = (cap * window_packets + 99) / 100;
+    if (s->pwm_on_slots > capped_slots) s->pwm_on_slots = capped_slots;
     if (s->power_permille == 0) {
         s->pwm_on_slots = 0;
         if (coast_limit) s->pwm_remainder = 0;

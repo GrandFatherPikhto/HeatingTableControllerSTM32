@@ -42,6 +42,40 @@ def _merge_document(document, values):
                     _merge_document(existing[channel], item)
                 else:
                     document[key].append(kit.item(item))
+        elif key == "programs" and key in document:
+            # PC-only id wins over the wire name, so renaming keeps comments.
+            entries = list(document[key])
+            by_name = {item["name"]: item for item in entries}
+            by_id = {item.get("id"): item for item in entries if item.get("id")}
+            used = set()
+            programs = kit.aot()
+            for index, item in enumerate(value):
+                previous = by_id.get(item.get("id")) if item.get("id") else None
+                if previous is None:
+                    previous = by_name.get(item["name"])
+                if previous is None and index < len(entries) and id(entries[index]) not in used:
+                    # First save of an old file: ids exist only in memory, and the
+                    # program may have been renamed, so position is the only link.
+                    previous = entries[index]
+                if previous is None:
+                    programs.append(kit.item(item))
+                else:
+                    used.add(id(previous))
+                    if "control" in previous and "control" not in item:
+                        del previous["control"]
+                    _merge_document(previous, item)
+                    programs.append(previous)
+            document[key] = programs
+        elif key == "steps" and key in document:
+            previous = list(document[key])
+            steps = kit.aot()
+            for index, item in enumerate(value):
+                if index < len(previous):
+                    _merge_document(previous[index], item)
+                    steps.append(previous[index])
+                else:
+                    steps.append(kit.item(item))
+            document[key] = steps
         elif key == "analysis":
             # This report is regenerated. Manual notes belong to oven/channels.
             document[key] = kit.item(_analysis_values(value))

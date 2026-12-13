@@ -15,7 +15,8 @@ static unsigned messages;
 static char captured[384];
 static const char *incoming;
 
-uint32_t HAL_GetTick(void) { return 1000; }
+static uint32_t test_clock_ms = 1000;
+uint32_t HAL_GetTick(void) { return test_clock_ms; }
 void board_init(void) {}
 void watchdog_start(void) {}
 void watchdog_feed(void) {}
@@ -63,65 +64,25 @@ static void reboot_settings(void)
     current_page = -1;
     sequence = 0;
     settings_load(settings, &sound, &data_output, models);
+    control_reset();
 }
 
 static void test_settings(void)
 {
     void *flash = mmap((void *)0x0800F000, 4096, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-    assert(flash != MAP_FAILED);
-    memset(flash, 0xFF, 4096);
+    assert(flash != MAP_FAILED); memset(flash, 0xFF, 4096);
     reboot_settings();
     assert(sound && !data_output && !settings[0].enabled);
-    assert(settings[0].degrees == 100 && settings[0].minutes == 10);
-
-    /* Fixtures written by the two previous firmware formats. */
-    const uint16_t v1[] = { 1, 17, 1, 0, 120, 0, 45, 150, 0xFCF3, 0x4854 };
-    const uint16_t v2[] = { 2, 18, 1, 0, 120, 0, 45, 150, 0, 0x04F4, 0x4854 };
-    memcpy((void *)(uintptr_t)pages[0], v1, sizeof v1);
-    reboot_settings();
-    assert(sound && !data_output && settings[0].degrees == 120);
-    memcpy((void *)(uintptr_t)pages[1], v2, sizeof v2);
-    reboot_settings();
-    assert(!sound && !data_output && settings[1].minutes == 45);
-    const uint16_t v3[] = { 3, 19, 1, 0, 120, 0, 45, 150, 0, 1, 0xBE2A, 0x4854 };
-    memcpy((void *)(uintptr_t)pages[0], v3, sizeof v3);
-    reboot_settings();
-    assert(!sound && data_output && settings[0].lead_seconds == 0);
-    uint16_t v4[] = { 4, 20, 1, 0, 120, 0, 45, 150, 0, 1, 70, 0, 0, 0x4854 };
-    v4[12] = checksum(v4, 12);
-    memcpy((void *)(uintptr_t)pages[1], v4, sizeof v4);
-    reboot_settings();
-    assert(settings[0].lead_seconds == 70 && !models[0].enabled);
-    settings[0].lead_seconds = 70;
-    assert(settings_save(settings, sound, true, models));
-    reboot_settings();
-    assert(!sound && data_output && settings[0].enabled);
-    assert(settings[0].minutes == 0 && settings[1].degrees == 150);
-    assert(settings[0].lead_seconds == 70 && settings[1].lead_seconds == 0);
-
-    /* A torn write must preserve the previous committed settings. */
+    settings[0] = (HeaterSettings){1, 0, 80, 40, 2};
+    assert(settings_save(settings, false, true, models));
+    reboot_settings(); assert(!sound && data_output && settings[0].degrees == 80);
     fail_program_after = 4;
-    assert(!settings_save(settings, true, false, models));
-    fail_program_after = -1;
-    reboot_settings();
-    assert(!sound && data_output);
-
-    uint16_t *words = (uint16_t *)(uintptr_t)pages[current_page];
-    bool candidate_sound, candidate_data;
-    HeaterSettings candidate[HEATER_COUNT];
-    ThermalModel candidate_models[HEATER_COUNT];
-    words[9] = 2;
-    words[WORDS - 2] = checksum(words, WORDS - 2);
-    assert(!decode(words, candidate, &candidate_sound, &candidate_data, candidate_models));
-    words[4] ^= 1;
-    words[10] = MAX_LEAD_SECONDS + 1;
-    words[WORDS - 2] = checksum(words, WORDS - 2);
-    assert(!decode(words, candidate, &candidate_sound, &candidate_data, candidate_models));
-    words[9] = 1;
-    words[WORDS - 2] = checksum(words, WORDS - 2);
-    words[4] ^= 1;  /* Corrupt the payload without updating its checksum. */
-    assert(!decode(words, candidate, &candidate_sound, &candidate_data, candidate_models));
+    assert(!settings_save(settings, true, false, models)); fail_program_after = -1;
+    reboot_settings(); assert(!sound && data_output);
+    uint16_t *record = (uint16_t *)(uintptr_t)pages[current_page];
+    record[0] = 8; /* Old formats are deliberately rejected, no migration. */
+    reboot_settings(); assert(settings[0].degrees == 100 && !program_bank.count);
     assert(munmap(flash, 4096) == 0);
 }
 
@@ -248,6 +209,12 @@ static void test_settings_protocol(void)
     assert(strcmp(captured, "HT1 OK 45") == 0 && settings[0].degrees == 250);
     test_send_command("HT1 SET 46 1 10 251 60 0 10 100 0 1 1", false);
     assert(strcmp(captured, "HT1 ERR 46 RANGE") == 0 && settings[0].degrees == 250);
+    test_send_command("HT1 SET 47 1 10 50 60 0 10 100 0 1 1", false);
+    assert(strcmp(captured, "HT1 OK 47") == 0 && settings[0].degrees == 50);
+    test_send_command("HT1 SET 48 1 10 49 60 0 10 100 0 1 1", false);
+    assert(strcmp(captured, "HT1 ERR 48 RANGE") == 0 && settings[0].degrees == 50);
+    reboot_settings();
+    assert(settings[0].degrees == 50 && settings[0].lead_seconds == 60 && data_output);
     temperature[0] = 299 * 4 + 3;
     assert(temperature_fault(0) == NO_FAULT);
     temperature[0] = 300 * 4;
@@ -395,16 +362,6 @@ static void test_model_protocol(void)
     assert(models[0].enabled && models[0].value[M_DISK_CAPACITY] == 402300);
     test_send_command("HT1 MGET 81 1", false);
     assert(strcmp(captured, "HT1 MODEL 81 1 1 12345 402300 379737 1162525 312127 10000 2869865 1000000 300150 400 1000") == 0);
-    /* A real v5 record has no PWM fields: retain its complete model on migration. */
-    uint16_t v5[V5_WORDS];
-    memcpy(v5, (const void *)(uintptr_t)pages[current_page], sizeof v5);
-    v5[0] = 5;
-    v5[1] = sequence + 1;
-    v5[V5_WORDS - 2] = checksum(v5, V5_WORDS - 2);
-    v5[V5_WORDS - 1] = COMMIT;
-    memcpy((void *)(uintptr_t)pages[current_page == 0 ? 1 : 0], v5, sizeof v5);
-    reboot_settings();
-    assert(models[0].enabled && models[0].tag == 12345 && settings[0].pwm_period_s == 2);
     settings[0].pwm_period_s = 7;
     assert(settings_save(settings, sound, data_output, models));
     reboot_settings();
@@ -453,6 +410,12 @@ static void test_model_control(void)
     memset(model_states, 0, sizeof model_states);
     models[0] = test_model();
     assert(model_valid(&models[0]));
+    ThermalModel drying_model = models[0];
+    drying_model.value[M_MIN_TARGET] = 50 * 4;
+    assert(model_valid(&drying_model) && model_target_valid(&drying_model, 50));
+    assert(model_target_valid(&drying_model, 80) && !model_target_valid(&drying_model, 49));
+    drying_model.value[M_MIN_TARGET] = 49 * 4;
+    assert(!model_valid(&drying_model));
     settings[0] = (HeaterSettings){ 1, 0, 100, 0, DEFAULT_PWM_PERIOD_S };
     settings[1].enabled = 0;
     temperature[0] = 80 * 4;
@@ -524,7 +487,7 @@ static void test_model_power_packets(void)
             assert(s.pwm_slot == slot && s.integral_rate == integral);
         }
     }
-    float expected = requested_power(&p, &s, 100) / p.p;
+    float expected = requested_power(&p, &s, 100, tuning_values(NULL)) / p.p;
     assert(absolute(pulses / (float)count - expected) < .001f);
     assert(s.power_permille > 0 && s.power_permille < 200);
     s.reliable = false;
@@ -603,6 +566,110 @@ static void test_model_closed_loop(void)
     plant_loss_scale = 1;
 }
 
+static void seed_program(ProgramBank *b, unsigned slot, const char *name, unsigned steps)
+{
+    HeatingProgram p = {.channel=1, .pwm_period_s=2, .step_count=steps};
+    snprintf(p.name, sizeof p.name, "%s", name);
+    memcpy(p.tuning.value, tuning_values(NULL), sizeof p.tuning.value);
+    assert(program_allocate(b, slot, &p));
+    for (unsigned j=0; j<steps; ++j)
+        b->steps[b->items[slot].first_step+j] = (ProgramStep){80, 1, 100, 0, 20};
+}
+static void test_programs(void)
+{
+    memset(&program_bank, 0, sizeof program_bank);
+    program_bank.count=4;
+    seed_program(&program_bank, 0, "Long", 76);
+    seed_program(&program_bank, 1, "Two", 1);
+    seed_program(&program_bank, 2, "Three", 1);
+    seed_program(&program_bank, 3, "Four", 1);
+    assert(programs_valid(&program_bank) && configuration_size(&program_bank)==1024);
+    program_bank.used_steps++; assert(!programs_valid(&program_bank)); program_bank.used_steps--;
+    memset(&program_bank, 0, sizeof program_bank); program_bank.count=24;
+    for (unsigned i=0; i<24; ++i) {
+        char name[13]; snprintf(name, sizeof name, "P%u", i);
+        seed_program(&program_bank, i, name, 1);
+    }
+    assert(programs_valid(&program_bank) && configuration_size(&program_bank)==994);
+    memset(&program_bank, 0, sizeof program_bank); program_bank.count=1;
+    seed_program(&program_bank, 0, "Sequence", 6);
+    program_bank.selected=1; models[0]=test_model(); models[0].value[M_MIN_TARGET]=200;
+    lcd_ok=true; fault=NO_FAULT; temperature[0]=320; test_clock_ms=1000;
+    program_bank.steps[0].ramp_cutoff_delta_c=40;
+    program_bank.steps[0].approach_power_pct=10;
+    program_bank.steps[1].ramp_cutoff_delta_c=20;
+    program_bank.steps[1].approach_power_pct=30;
+    start(); assert(running && program_stage==0);
+    model_states[0]=(ModelState){.reliable=true,.last_raw=50,.disk=50,.feedback_disk=50,
+        .heater=50,.peak_quarters=200,.sampled_ms=1000};
+    temperature[0]=200; regulate();
+    assert(model_states[0].approaching && model_states[0].power_permille<=100);
+    program_stage=1; model_control_reset(&model_states[0]); model_states[0].sampled_ms+=250;
+    regulate();
+    assert(!model_states[0].approaching && model_states[0].power_permille>100);
+    program_stage=0; temperature[0]=320;
+
+    for (unsigned i=0; i<6; ++i) {
+        program_previous_band=true; program_hold_ms=60000;
+        program_tick(test_clock_ms += 250);
+        assert(program_stage == (i<5 ? i+1 : 5));
+    }
+    assert(!running && completed);
+    memset(&program_bank, 0, sizeof program_bank);
+}
+
+static void test_temperature_tuning(void)
+{
+    ThermalModel m = test_model();
+    m.value[M_MIN_TARGET] = 200;
+    ControlTuning tuning = {{100, 30, 20, 15, 0, 0}};
+    ModelState s = {0};
+    s.reliable = true;
+    s.disk = s.feedback_disk = s.last_raw = 49.75f;
+    s.heater = 50; s.peak_quarters = 200;
+    s.sampled_ms = 250;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(!s.approaching && s.power_permille > 200);
+    s.last_raw = 50; s.sampled_ms += 250;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(s.approaching && s.power_permille <= 200);
+    s.last_raw = 49; s.sampled_ms += 250;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(s.approaching); /* Two-degree hysteresis, no chatter. */
+    s.last_raw = 47.75f; s.sampled_ms += 250;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(!s.approaching && s.power_permille > 200); /* Reheat. */
+    s.last_raw = 50; s.sampled_ms += 250;
+    tuning.value[T_APPROACH_POWER] = 0;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(s.approaching && !s.drive && !s.power_permille);
+    tuning.value[T_APPROACH_POWER] = 20;
+    s.last_raw = 40; s.sampled_ms += 250;
+    s.peak_quarters = 321; /* Raw disk is low, but stored heat predicts excess. */
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(!s.drive && !s.power_permille);
+    s.peak_quarters = 200; s.integral_rate = .05f; s.sampled_ms += 250;
+    model_power_output_tuned(&s, &m, 80, 2, &tuning);
+    assert(s.integral_rate == 0); /* I=Off clears its stored correction. */
+
+    HeaterSettings h[2]={{0,0,80,0,2},{0,0,100,0,2}};
+    ThermalModel models[2]={m,{0}};
+    ProgramBank b={0}, decoded;
+    b.count=1; seed_program(&b,0,"Photo80",1);
+    uint32_t initial=settings_fingerprint(h,true,true,models,&b);
+    b.steps[0].ramp_cutoff_delta_c=30; b.steps[0].approach_power_pct=12;
+    uint32_t tuned=settings_fingerprint(h,true,true,models,&b);
+    assert(initial!=tuned);
+    uint16_t record[WORDS]; bool sound,data;
+    assert(encode_record(record,h,true,true,models,&b) && record[0]==9);
+    assert(decode(record,h,&sound,&data,models,&decoded));
+    assert(decoded.steps[0].ramp_cutoff_delta_c==30 && decoded.steps[0].approach_power_pct==12);
+    assert(settings_fingerprint(h,sound,data,models,&decoded)==tuned);
+    record[2]=WORDS+1; assert(!decode(record,h,&sound,&data,models,&decoded));
+}
+
+#include "test_control_protocol.inc"
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--uart") == 0) {
@@ -612,6 +679,7 @@ int main(int argc, char **argv)
         memset(flash, 0xFF, 4096);
         reboot_settings();
         lcd_ok = true;
+        temperature[0] = temperature[1] = 80 * 4;
         char line[192];
         while (fgets(line, sizeof line, stdin)) {
             incoming = line;
@@ -633,6 +701,9 @@ int main(int argc, char **argv)
     test_model_protocol();
     test_model_control();
     test_model_power_packets();
+    test_temperature_tuning();
     test_model_closed_loop();
-    puts("PASS: settings v1-v6, model migration, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure");
+    test_programs();
+    test_control_protocol();
+    puts("PASS: packed settings v9, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure");
 }

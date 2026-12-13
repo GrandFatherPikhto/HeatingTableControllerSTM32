@@ -131,7 +131,7 @@ class ConfigWorker(QThread):
                                dsrdtr=False) as stream:
                 if self.operation == "get":
                     channel = (self.profile or {}).get("thermal_model", {}).get("channel", 1)
-                    result = link.read_profile(stream, channel)
+                    result = link.read_profile(stream, channel, include_programs=True)
                 else:
                     result = link.upload_profile(stream, self.profile)
             self.succeeded.emit(self.operation, result)

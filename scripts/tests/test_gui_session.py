@@ -123,6 +123,21 @@ class SessionBufferTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recorder.write("2026-01-01T12:00:01.000+00:00", values())
 
+    def test_event_log_is_json_lines_and_flushed(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.events.jsonl"
+            log = gui_session.EventLog(path)
+            try:
+                log.write("segment_start", hash=123, programs=["Heat100"])
+                with path.open(encoding="utf-8") as source:
+                    payload = json.loads(source.readline())
+            finally:
+                log.close()
+            self.assertEqual(payload["event"], "segment_start")
+            self.assertEqual(payload["hash"], 123)
+            self.assertEqual(payload["programs"], ["Heat100"])
+
     def test_plan_series_is_a_step_line(self):
         points = [HeatingPoint(60, 5), HeatingPoint(120, 10)]
         times, values = gui_session.plan_series(points, ceiling=100)

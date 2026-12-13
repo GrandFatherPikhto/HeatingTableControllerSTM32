@@ -1,6 +1,7 @@
 """Versioned settings exchange with the heating controller over its existing UART."""
 
 import math
+import re
 from pathlib import Path
 import secrets
 import statistics
@@ -14,9 +15,16 @@ else:
     from profile_io import load_profile, save_profile
 
 
-LIMITS = {"minutes": (0, 999), "target_c": (30, 250), "lead_s": (0, 120), "pwm_period_s": (1, 10)}
+LIMITS = {"minutes": (0, 999), "target_c": (50, 250), "lead_s": (0, 120), "pwm_period_s": (1, 10)}
 FIELDS = ("enabled", "minutes", "target_c", "lead_s")
 POWER_FIELDS = (*FIELDS, "pwm_period_s")
+CONFIG_CAPACITY = 1024
+CONFIG_BASE_BYTES = 130
+PROGRAM_BYTES = 26
+STEP_BYTES = 10
+PROGRAM_COUNT = (CONFIG_CAPACITY - CONFIG_BASE_BYTES) // (PROGRAM_BYTES + STEP_BYTES)
+PROGRAM_STEPS = (CONFIG_CAPACITY - CONFIG_BASE_BYTES - PROGRAM_BYTES) // STEP_BYTES
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_-]{1,12}\Z")
 MODEL_FIELDS = (
     ("disk_capacity_j_k", 1e3, 1000, 50000000),
     ("heater_capacity_j_k", 1e3, 20000, 50000000),
@@ -26,9 +34,89 @@ MODEL_FIELDS = (
     ("disk_radiation_w_k4", 1e15, 0, 10000000),
     ("input_power_w", 1e3, 1000, 20000000),
     ("reference_ambient_c", 1e3, 233150, 373150),
-    ("control_min_c", 4, 120, 1000),
-    ("control_max_c", 4, 120, 1000),
+    ("control_min_c", 4, 200, 1000),
+    ("control_max_c", 4, 200, 1000),
 )
+CONTROL_PROTOCOL = 3
+CONFIGURATION_SCHEMA = 3
+FEATURE_STATE = 1
+FEATURE_DIAG = 2
+FEATURE_BUNDLE = 4
+FEATURE_RAM = 8
+FEATURE_CONTROL = 16
+FEATURE_LINK = 32
+FEATURE_TUNING = 64
+FEATURE_PACKED = 128
+TUNING_DEFAULTS = {
+    "heater_response_s": 15, "integral_time_s": 300, "coast_allowance_c": 2.0,
+}
+RAMP_DEFAULTS = {"max_power_pct": 100, "ramp_cutoff_delta_c": 0, "approach_power_pct": 20}
+TUNING_LIMITS = {
+    "max_power_pct": (1, 100), "ramp_cutoff_delta_c": (0, 200),
+    "approach_power_pct": (0, 100), "heater_response_s": (5, 120),
+    "integral_time_s": (0, 3600), "coast_allowance_c": (0, 10),
+}
+
+
+def normalize_control(control=None):
+    if control is None:
+        control = {}
+    if not isinstance(control, dict) or set(control) - TUNING_DEFAULTS.keys():
+        raise ValueError("programs.control: неизвестные параметры регулирования")
+    values = {**TUNING_DEFAULTS, **control}
+    for key, value in values.items():
+        low, high = TUNING_LIMITS[key]
+        valid_type = type(value) in (int, float) if key == "coast_allowance_c" else type(value) is int
+        if not valid_type or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"programs.control.{key}: допустимо {low}–{high}")
+        if key == "coast_allowance_c" and value * 4 != int(value * 4):
+            raise ValueError("coast_allowance_c: нужен шаг 0.25 °C")
+    return values
+
+
+def tuning_wire(program):
+    values = normalize_control(program.get("control"))
+    return [int(values[key] * (4 if key == "coast_allowance_c" else 1))
+            for key in TUNING_DEFAULTS]
+
+CAPS_FIELDS = (
+    "protocol", "schema", "min_c", "max_c", "trip_c", "channels", "program_max",
+    "steps_max", "name_len", "rx_limit", "tx_limit", "lease_min_ms", "lease_max_ms",
+    "features", "config_capacity", "config_base_bytes", "program_bytes", "step_bytes",
+)
+CONFIG_STATE_FIELDS = (
+    "revision", "active_hash", "saved_hash", "dirty", "ram", "token", "received_mask",
+)
+STATUS_FIELDS = (
+    "running", "run_sequence", "run_session", "last_session", "mode", "lease_left_ms",
+    "selected", "stage", "phase", "hold_ms", "remaining_ms", "fault", "fault_channel",
+    "lcd_ok", "stop_reason",
+)
+DIAG_FIELDS = (
+    "raw_q", "feedback_q", "heater_q", "coast_peak_q", "rate_q1000", "target_q",
+    "power_permille", "output", "model_enabled", "model_ready", "model_tag",
+)
+class LinkResultUnknown(RuntimeError):
+    """CAPPLY/CCOMMIT may have executed, so CSTATE must decide what happened."""
+
+
+ERROR_REASONS = {
+    "BUSY": "останови нагрев перед загрузкой настроек",
+    "STATE": "подтверди ошибку контроллера и проверь LCD",
+    "FLASH": "не удалось сохранить настройки во flash",
+    "CRC": "контроллер отклонил контрольную сумму",
+    "RANGE": "параметры вне разрешённого диапазона",
+    "FORMAT": "контроллер отклонил формат команды",
+    "TOKEN": "нет такой незавершённой загрузки либо она истекла",
+    "INCOMPLETE": "переданы не все обязательные объекты набора",
+    "STALE": "конфигурация изменилась, начни загрузку заново",
+    "HASH": "CRC32 набора не совпал с переданным",
+    "SESSION": "неверный сеанс или изменённые параметры повторного START",
+    "MEMORY": "набор превышает доступную память контроллера",
+    "RAM": "старая изменяющая команда запрещена при активном RAM-наборе",
+}
+PROGRAM_ID = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 
 
 def crc16(payload: bytes) -> int:
@@ -43,6 +131,41 @@ def crc16(payload: bytes) -> int:
 def frame(payload: str) -> bytes:
     data = payload.encode("ascii")
     return data + f" {crc16(data)}\r\n".encode("ascii")
+
+
+def decode_reply(operation: str, parts: list[str]):
+    """Parse one CRC-valid HT1 reply; ValueError means it belongs to someone else."""
+    if parts[1] == "ERR":
+        reason = parts[3] if len(parts) > 3 else "UNKNOWN"
+        raise RuntimeError(ERROR_REASONS.get(reason, reason))
+    if operation == "GET" and parts[1] == "CONFIG" and len(parts) == 13:
+        return [int(value) for value in parts[3:]]
+    if operation == "GET2" and parts[1] == "CONFIG2" and len(parts) == 15:
+        return [int(value) for value in parts[3:]]
+    if operation == "SGET" and parts[1] == "STEP" and len(parts) == 10:
+        return [int(value) for value in parts[3:]]
+    if operation == "PGET" and parts[1] in ("PBANK", "PROGRAM"):
+        return parts[3:]
+    if operation == "MGET" and parts[1] == "MODEL" and len(parts) == 16:
+        return [int(value) for value in parts[3:]]
+    if operation == "INFO" and parts[1] == "CAPS" and len(parts) >= 17:
+        return [int(value) for value in parts[3:]]
+    if operation == "CSTATE" and parts[1] == "CONFIGSTATE" and len(parts) == 3 + len(CONFIG_STATE_FIELDS):
+        return [int(value) for value in parts[3:]]
+    if operation == "STATUS" and parts[1] == "STATE" and len(parts) == 3 + len(STATUS_FIELDS):
+        return [int(value) for value in parts[3:]]
+    if operation == "DIAG" and parts[1] == "DIAG" and len(parts) == 4 + len(DIAG_FIELDS):
+        return [int(value) for value in parts[3:]]
+    if operation == "CCHECK" and parts[1] == "DRAFT" and len(parts) == 6:
+        return [int(value) for value in parts[3:]]
+    if operation == "ARM" and parts[1] == "ARMED" and len(parts) == 7:
+        return [int(value) for value in parts[3:]]
+    if operation in ("SET", "MSET", "SET2", "MSET2", "PBEGIN", "PSET", "PCOMMIT",
+                     "CBEGIN", "CSET", "CMODEL", "CPROG", "CSTEP", "CAPPLY", "CCOMMIT",
+                     "CSAVE", "CRESTORE", "CABORT", "SELECT", "START", "STOP") \
+            and parts[1] == "OK" and len(parts) == 3:
+        return None
+    raise ValueError("ответ не соответствует операции")
 
 
 def exchange(stream, operation: str, values=(), timeout: float = 5, *, diagnostics=None):
@@ -71,24 +194,13 @@ def exchange(stream, operation: str, values=(), timeout: float = 5, *, diagnosti
                 parts = data.decode("ascii").split(" ")
                 if int(parts[2]) != request_id:
                     continue
-                if parts[1] == "ERR":
-                    reasons = {"BUSY": "останови нагрев перед загрузкой настроек",
-                               "STATE": "подтверди ошибку контроллера и проверь LCD",
-                               "FLASH": "не удалось сохранить настройки во flash",
-                               "CRC": "контроллер отклонил контрольную сумму",
-                               "RANGE": "параметры вне разрешённого диапазона",
-                               "FORMAT": "контроллер отклонил формат команды"}
-                    reason = parts[3] if len(parts) > 3 else "UNKNOWN"
-                    raise RuntimeError(reasons.get(reason, reason))
-                if operation == "GET" and parts[1] == "CONFIG" and len(parts) == 13:
-                    return [int(value) for value in parts[3:]]
-                if operation == "GET2" and parts[1] == "CONFIG2" and len(parts) == 15:
-                    return [int(value) for value in parts[3:]]
-                if operation == "MGET" and parts[1] == "MODEL" and len(parts) == 16:
-                    return [int(value) for value in parts[3:]]
-                if operation in ("SET", "MSET", "SET2", "MSET2") and parts[1] == "OK" and len(parts) == 3:
-                    return None
-            except (ValueError, IndexError, UnicodeError):
+                try:
+                    return decode_reply(operation, parts)
+                except ValueError:
+                    continue
+                except IndexError:
+                    continue
+            except (UnicodeError, ValueError, IndexError):
                 continue
         if len(pending) > 1024:
             pending.clear()
@@ -154,6 +266,325 @@ def get_config(stream, *, extended=False, timeout=5) -> dict:
     return config
 
 
+def info(stream, *, timeout=2) -> dict:
+    """HT1 INFO: capabilities instead of guessing support from firmware version."""
+    values = exchange(stream, "INFO", timeout=timeout)
+    if len(values) not in (14, len(CAPS_FIELDS)):
+        raise ValueError("Некорректный ответ CAPS")
+    return dict(zip(CAPS_FIELDS, values))
+
+
+def require_capabilities(caps: dict, features: int = 0) -> None:
+    if caps.get("protocol") != CONTROL_PROTOCOL:
+        raise RuntimeError(f"Прошивка не поддерживает CONTROL_INTERFACE v{CONTROL_PROTOCOL}: "
+                           f"получен protocol={caps.get('protocol')}")
+    if caps.get("schema") != CONFIGURATION_SCHEMA:
+        raise RuntimeError(f"Неизвестная схема набора: {caps.get('schema')}")
+    missing = features & ~int(caps.get("features", 0))
+    if missing:
+        raise RuntimeError(f"Прошивка не поддерживает возможности: {missing}")
+
+
+def config_state(stream, *, timeout=2) -> dict:
+    values = exchange(stream, "CSTATE", timeout=timeout)
+    if len(values) != len(CONFIG_STATE_FIELDS):
+        raise ValueError("Некорректный ответ CONFIGSTATE")
+    return dict(zip(CONFIG_STATE_FIELDS, values))
+
+
+def status(stream, *, timeout=2) -> dict:
+    values = exchange(stream, "STATUS", timeout=timeout)
+    if len(values) != len(STATUS_FIELDS):
+        raise ValueError("Некорректный ответ STATE")
+    return dict(zip(STATUS_FIELDS, values))
+
+
+def require_stopped(state: dict) -> None:
+    if state["running"]:
+        raise RuntimeError(ERROR_REASONS["BUSY"])
+    if state["fault"] or not state["lcd_ok"]:
+        raise RuntimeError(ERROR_REASONS["STATE"])
+
+
+def diag(stream, channel: int, *, timeout=2) -> dict:
+    if channel not in (1, 2):
+        raise ValueError("канал должен быть 1 или 2")
+    values = exchange(stream, "DIAG", [channel], timeout=timeout)
+    if len(values) != 1 + len(DIAG_FIELDS):
+        raise ValueError("Некорректный ответ DIAG")
+    reported = values[0]
+    if reported != channel:
+        raise ValueError(f"ответ DIAG относится к каналу {reported}, запрошен {channel}")
+    result = dict(zip(DIAG_FIELDS, values[1:]))
+    result["channel"] = reported
+    for key in ("raw", "feedback", "heater", "coast_peak"):
+        raw = result[f"{key}_q"]
+        result[f"{key}_c"] = None if raw < 0 else raw / 4
+    result["rate_c_s"] = result["rate_q1000"] / 4000
+    result["target_c"] = result["target_q"] / 4
+    result["model_enabled"] = bool(result["model_enabled"])
+    result["model_ready"] = bool(result["model_ready"])
+    return result
+
+
+def read_bundle(stream, *, caps=None, timeout=2, retries=3) -> dict:
+    """Consistent snapshot of settings, both models and the whole program bank."""
+    caps = caps if caps is not None else info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_STATE | FEATURE_PACKED)
+    for _ in range(retries):
+        before = config_state(stream, timeout=timeout)
+        config = get_config(stream, extended=True, timeout=timeout)
+        models = {}
+        for channel in (1, 2):
+            wire = get_model(stream, channel, timeout=timeout)
+            models[channel] = decode_model(channel, wire) if any(wire) else None
+        bank = read_programs(stream, timeout=timeout, include_control=bool(caps["features"] & FEATURE_TUNING))
+        after = config_state(stream, timeout=timeout)
+        if (before["revision"], before["active_hash"]) == (after["revision"], after["active_hash"]):
+            break
+    else:
+        raise RuntimeError("Конфигурация меняется во время чтения; повтори позже")
+    result = dict(config)
+    result.update(bank)
+    result["models"] = models
+    for channel in (1, 2):
+        if models[channel] is not None:
+            result["thermal_model"] = models[channel]
+            break
+    result["caps"] = caps
+    result["state"] = after
+    return result
+
+
+def upload_bundle(stream, profile: dict, *, mode: str = "save", caps=None, timeout=5) -> dict:
+    """CBEGIN..CCOMMIT: one atomic set of settings, both models and all programs."""
+    if mode not in ("apply", "save"):
+        raise ValueError("режим должен быть apply или save")
+    validate_profile(profile)
+    validate_bundle_targets(profile)
+    caps = caps if caps is not None else info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_BUNDLE | FEATURE_PACKED | FEATURE_TUNING | (FEATURE_RAM if mode == "apply" else 0))
+    require_stopped(status(stream, timeout=timeout))
+    state = config_state(stream, timeout=timeout)
+    channels, sound, data_output = configuration_values(profile)
+    models = wire_models(profile)
+    programs = wire_programs(profile.get("programs", []))
+    schema = CONFIGURATION_SCHEMA
+    if program_memory(programs) > caps.get("config_capacity", CONFIG_CAPACITY):
+        raise ValueError(ERROR_REASONS["MEMORY"])
+    expected = bundle_crc(profile)
+    token = secrets.randbelow(0xFFFFFFFF) + 1
+    commit_started = False
+    reconciled = False
+    try:
+        exchange(stream, "CBEGIN", [token, schema, len(programs),
+                                    state["revision"]], timeout=timeout)
+        settings = [item[key] for item in channels for key in POWER_FIELDS]
+        exchange(stream, "CSET", [token, *settings, int(sound), int(data_output)], timeout=timeout)
+        for channel in (1, 2):
+            exchange(stream, "CMODEL", [token, channel, *models[channel]], timeout=timeout)
+        for slot, program in enumerate(programs, 1):
+            values = [token, slot, program["name"], program["channel"],
+                      program["pwm_period_s"], len(program["steps"]), *tuning_wire(program)]
+            exchange(stream, "CPROG", values, timeout=timeout)
+            for index, step in enumerate(program["steps"], 1):
+                exchange(stream, "CSTEP", [token, slot, index, *[step[key] for key in STEP_FIELDS]], timeout=timeout)
+        draft_token, draft_hash, mask = exchange(stream, "CCHECK", [token], timeout=timeout)
+        if draft_token != token or draft_hash != expected:
+            raise RuntimeError(ERROR_REASONS["HASH"] + f": устройство {draft_hash}, ПК {expected}")
+        required_mask = (1 << (3 + len(programs))) - 1
+        if mask != required_mask:
+            raise RuntimeError(ERROR_REASONS["INCOMPLETE"] + f": маска {mask}")
+        commit_started = True
+        try:
+            exchange(stream, "CAPPLY" if mode == "apply" else "CCOMMIT",
+                     [token, expected], timeout=timeout)
+        except (TimeoutError, OSError) as error:
+            if getattr(stream, "interrupted", False):
+                raise
+            try:
+                final = config_state(stream, timeout=1)
+            except (TimeoutError, RuntimeError, ValueError, OSError) as read_error:
+                raise LinkResultUnknown(
+                    "финальная команда набора отправлена, подтверждение и CSTATE недоступны; "
+                    f"состояние неизвестно: {read_error}") from error
+            if final["active_hash"] != expected or (
+                    mode == "save" and final["saved_hash"] != expected):
+                raise LinkResultUnknown(
+                    "финальная команда набора отправлена, подтверждение потеряно, "
+                    "CSTATE не подтверждает набор; состояние неизвестно") from error
+            reconciled = True
+        except RuntimeError:
+            if getattr(stream, "interrupted", False):
+                raise
+            # An explicit ERR means the controller rejected the final command.
+            commit_started = False
+            raise
+        try:
+            final = config_state(stream, timeout=timeout)
+            if final["active_hash"] != expected:
+                raise RuntimeError("Активный набор не совпал с отправленным")
+            if mode == "save" and final["saved_hash"] != expected:
+                raise RuntimeError("Сохранённый набор не совпал с отправленным")
+            saved = read_programs(stream, timeout=timeout, include_control=bool(caps["features"] & FEATURE_TUNING))
+            if saved["programs"] != programs:
+                raise RuntimeError("Прочитанные программы отличаются от отправленных")
+        except (TimeoutError, RuntimeError, ValueError, OSError) as error:
+            if getattr(stream, "interrupted", False):
+                raise
+            raise LinkResultUnknown(
+                "финальная команда набора отправлена, но состояние не удалось доказать; "
+                f"проверь CSTATE и фактический набор: {error}") from error
+        result = {"hash": expected, "state": final, "programs": programs,
+                  "selected_program": saved["selected_program"], "caps": caps}
+        if reconciled:
+            result["ack"] = False
+            result["reconciled"] = True
+        return result
+    finally:
+        if not commit_started and not getattr(stream, "interrupted", False):
+            try:
+                exchange(stream, "CABORT", [token], timeout=1)
+            except (TimeoutError, RuntimeError, ValueError, OSError):
+                pass
+
+
+def stop_session(stream, *, timeout=2, caps=None) -> dict:
+    """Send STOP first; ACK and the following STATUS are verified separately."""
+    if caps is not None:
+        require_capabilities(caps, FEATURE_CONTROL)
+    acked = False
+    ack_error = None
+    try:
+        exchange(stream, "STOP", timeout=timeout)
+        acked = True
+    except (TimeoutError, RuntimeError, ValueError, OSError) as error:
+        if getattr(stream, "interrupted", False):
+            raise
+        ack_error = str(error)
+    status_error = None
+    state = None
+    try:
+        state = status(stream, timeout=timeout)
+    except (TimeoutError, RuntimeError, ValueError, OSError) as error:
+        if getattr(stream, "interrupted", False):
+            raise
+        status_error = str(error)
+    if state is None:
+        return {"ack": acked, "verified": False, "running": None,
+                "status": None, "error": status_error or ack_error}
+    result = dict(state)
+    result.update({"ack": acked, "verified": True, "status": state})
+    if ack_error:
+        result["ack_error"] = ack_error
+    return result
+
+
+def select_program(stream, slot: int, *, timeout=5, expected_hash=None, caps=None) -> dict:
+    if type(slot) is not int or not 0 <= slot <= PROGRAM_COUNT:
+        raise ValueError("slot: 0 или номер программы 1–8")
+    caps = caps if caps is not None else info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_CONTROL)
+    require_stopped(status(stream, timeout=timeout))
+    state = config_state(stream, timeout=timeout)
+    if expected_hash is not None and state["active_hash"] != expected_hash:
+        raise RuntimeError("STALE: активный набор изменился; повтори выбор после синхронизации")
+    exchange(stream, "SELECT", [slot, state["revision"], state["active_hash"]], timeout=timeout)
+    return {"state": config_state(stream, timeout=timeout),
+            "status": status(stream, timeout=timeout)}
+
+
+def start_program(stream, profile: dict, name: str, *, timeout=5, caps=None) -> dict:
+    """One explicit user action: prepare a frozen bundle in RAM, select and start.
+
+    Never saves flash, stops a running session, or repeats ARM/START on reconnect.
+    The existing controller executes the program autonomously (mode=0).
+    """
+    validate_profile(profile)
+    validate_bundle_targets(profile)
+    programs = wire_programs(profile.get("programs", []))
+    slot = next((i for i, p in enumerate(programs, 1) if p["name"] == name), None)
+    if slot is None:
+        raise ValueError("Для запуска выбери программу из текущего набора")
+    expected = bundle_crc(profile)
+    caps = caps if caps is not None else info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_STATE | FEATURE_CONTROL)
+    require_stopped(status(stream, timeout=timeout))
+    initial = config_state(stream, timeout=timeout)
+    uploaded = initial["active_hash"] != expected
+
+    def check_interrupted():
+        if getattr(stream, "interrupted", False):
+            raise RuntimeError("Запуск отменён командой STOP")
+
+    check_interrupted()
+    if uploaded:
+        upload_bundle(stream, profile, mode="apply", caps=caps, timeout=timeout)
+    check_interrupted()
+    selected = select_program(stream, slot, expected_hash=expected, caps=caps, timeout=timeout)
+    require_stopped(selected["status"])
+    if selected["status"]["selected"] != slot or selected["state"]["active_hash"] != expected:
+        raise RuntimeError("STALE: выбранная программа изменилась перед запуском")
+    bundle = read_bundle(stream, caps=caps, timeout=timeout)
+    if bundle["state"]["active_hash"] != expected or bundle["selected_program"] != slot:
+        raise RuntimeError("STALE: активный набор изменился перед запуском")
+    check_interrupted()
+    state = bundle["state"]
+    token, revision, active_hash, last_session = exchange(
+        stream, "ARM", [state["revision"], expected], timeout=timeout)
+    if (not 0 < token <= 0xFFFFFFFF or revision != state["revision"]
+            or active_hash != expected or not 0 <= last_session < 0xFFFFFFFF):
+        raise RuntimeError("Некорректный или устаревший ответ ARMED; запуск отменён")
+    session = last_session + 1
+    check_interrupted()
+    acked = True
+    try:
+        # Exactly one transmission. A lost ACK is reconciled by reading state,
+        # never by silently issuing another ARM/START.
+        exchange(stream, "START", [token, session, 0, 0], timeout=timeout)
+    except (TimeoutError, OSError):
+        check_interrupted()
+        acked = False
+    try:
+        current = status(stream, timeout=timeout)
+        final = config_state(stream, timeout=timeout)
+        if (current["run_session"] != session or current["selected"] != slot
+                or final["active_hash"] != expected):
+            raise RuntimeError("Состояние не подтверждает запуск выбранной программы")
+    except (TimeoutError, RuntimeError, ValueError, OSError) as error:
+        check_interrupted()
+        raise LinkResultUnknown(
+            "START отправлена, но результат запуска не подтверждён; "
+            "не повторяй запуск до чтения состояния контроллера") from error
+    bundle["state"] = final
+    bundle["selected_program"] = current["selected"]
+    return {"hash": expected, "state": final, "status": current, "bundle": bundle,
+            "program_name": name, "session": session, "uploaded": uploaded,
+            "ack": acked, "reconciled": not acked, "caps": caps}
+
+
+def save_active(stream, *, timeout=5) -> dict:
+    caps = info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_RAM)
+    require_stopped(status(stream, timeout=timeout))
+    state = config_state(stream, timeout=timeout)
+    exchange(stream, "CSAVE", [state["revision"], state["active_hash"]], timeout=timeout)
+    return config_state(stream, timeout=timeout)
+
+
+def restore_saved(stream, *, timeout=5) -> dict:
+    caps = info(stream, timeout=timeout)
+    require_capabilities(caps, FEATURE_RAM)
+    require_stopped(status(stream, timeout=timeout))
+    state = config_state(stream, timeout=timeout)
+    exchange(stream, "CRESTORE", [state["revision"], state["active_hash"]], timeout=timeout)
+    return config_state(stream, timeout=timeout)
+
+
+def abort_upload(stream, token: int, *, timeout=2) -> None:
+    exchange(stream, "CABORT", [token], timeout=timeout)
+
+
 def _metadata(table, text_keys, positive_keys=(), temperature_keys=()):
     allowed = set(text_keys) | set(positive_keys) | set(temperature_keys)
     if not isinstance(table, dict) or set(table) - allowed:
@@ -213,14 +644,213 @@ def validate_gui(section) -> None:
             raise ValueError(f"gui.csv: недопустимый шаблон ({error})") from error
 
 
+def normalize_programs(programs, *, keep_id: bool = True) -> list[dict]:
+    if not isinstance(programs, list):
+        raise ValueError("programs: нужен список программ")
+    result, names, ids = [], set(), set()
+    for program in programs:
+        if not isinstance(program, dict) or set(program) - {"name", "channel", "pwm_period_s", "steps", "id", "control"}:
+            raise ValueError("programs: неизвестные поля программы")
+        name = program.get("name")
+        if not isinstance(name, str) or not PROGRAM_NAME.fullmatch(name) or name in names:
+            raise ValueError("programs.name: уникальное имя из 1–12 латинских букв, цифр, _ или -")
+        names.add(name)
+        program_id = program.get("id")
+        if program_id is not None:
+            if not isinstance(program_id, str) or not PROGRAM_ID.fullmatch(program_id):
+                raise ValueError("programs.id: нужен UUID v4 в нижнем регистре")
+            if program_id in ids:
+                raise ValueError("programs.id: повторяющийся UUID")
+            ids.add(program_id)
+        channel, period = program.get("channel", 1), program.get("pwm_period_s", 2)
+        if type(channel) is not int or channel not in (1, 2):
+            raise ValueError("programs.channel: нужен канал 1 или 2")
+        validate_value("pwm_period_s", period)
+        steps = program.get("steps")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("programs.steps: нужна хотя бы одна ступень")
+        clean_steps = []
+        for i, step in enumerate(steps):
+            step = normalize_step(step)
+            if step["hold_min"] == 0 and i + 1 < len(steps):
+                raise ValueError("Бесконечная выдержка hold_min=0 допустима только последней")
+            clean_steps.append(step)
+        clean = {"name": name, "channel": channel, "pwm_period_s": period, "steps": clean_steps}
+        control = normalize_control(program.get("control"))
+        if control != TUNING_DEFAULTS:
+            clean["control"] = control
+        if keep_id and program_id is not None:
+            clean = {"id": program_id, **clean}
+        result.append(clean)
+    if program_memory(result) > CONFIG_CAPACITY:
+        raise ValueError(ERROR_REASONS["MEMORY"] + f": {program_memory(result)} / {CONFIG_CAPACITY} байт")
+    return result
+
+
+def wire_programs(programs) -> list[dict]:
+    """Firmware representation: PC-only id and future notes never reach the wire."""
+    return [{key: value for key, value in program.items() if key != "id"}
+            for program in normalize_programs(programs)]
+
+
+def configuration_values(profile: dict) -> tuple[list[dict], bool, bool]:
+    """Both channels plus sound/data, with firmware defaults for omitted fields."""
+    by_channel = {item["channel"]: item for item in profile.get("channels", [])}
+    channels = []
+    for number in (1, 2):
+        item = by_channel.get(number, {})
+        base = {"enabled": False, "minutes": 0, "target_c": 100, "lead_s": 0, "pwm_period_s": 2}
+        base.update({key: item[key] for key in POWER_FIELDS if key in item})
+        for key in POWER_FIELDS:
+            validate_value(key, base[key])
+        channels.append({key: int(base[key]) for key in POWER_FIELDS})
+    sound = profile.get("sound", True)
+    data_output = profile.get("data_output", False)
+    validate_value("sound", sound)
+    validate_value("data_output", data_output)
+    return channels, int(sound), int(data_output)
+
+
+def wire_models(profile: dict) -> dict[int, list[int]]:
+    """Two CMODEL payloads; a channel without a fitted model is sent as zeros."""
+    result = {1: [0] * 12, 2: [0] * 12}
+    if "thermal_model" in profile:
+        channel, values = encode_model(profile)
+        result[channel] = values
+    models = profile.get("models", {})
+    if not isinstance(models, dict):
+        raise ValueError("models: нужны модели по ключам 1 и 2")
+    seen = set()
+    for key, model in models.items():
+        if str(key) not in ("1", "2") or int(key) in seen:
+            raise ValueError("models: нужны уникальные ключи 1 и 2")
+        channel = int(key)
+        seen.add(channel)
+        if model is None:
+            result[channel] = [0] * 12
+        else:
+            encoded_channel, values = encode_model({"thermal_model": model})
+            if encoded_channel != channel:
+                raise ValueError("models: ключ не совпадает с каналом модели")
+            result[channel] = values
+    return result
+
+
+STEP_FIELDS = ("target_c", "hold_min", *RAMP_DEFAULTS)
+
+
+def normalize_step(step):
+    if not isinstance(step, dict) or set(step) - set(STEP_FIELDS) or not {"target_c", "hold_min"} <= step.keys():
+        raise ValueError("Ступени нужны температура, выдержка и параметры разгона")
+    values = {**RAMP_DEFAULTS, **step}
+    validate_value("target_c", values["target_c"])
+    validate_value("minutes", values["hold_min"])
+    for key in RAMP_DEFAULTS:
+        low, high = TUNING_LIMITS[key]
+        if type(values[key]) is not int or not low <= values[key] <= high:
+            raise ValueError(f"steps.{key}: допустимо {low}–{high}")
+    if values["approach_power_pct"] > values["max_power_pct"]:
+        raise ValueError("Мощность подхода не должна превышать мощность разгона")
+    return {key: values[key] for key in STEP_FIELDS}
+
+
+def program_memory(programs):
+    return CONFIG_BASE_BYTES + PROGRAM_BYTES * len(programs) + STEP_BYTES * sum(len(p["steps"]) for p in programs)
+
+
+def bundle_words(profile):
+    channels, sound, data = configuration_values(profile)
+    programs = wire_programs(profile.get("programs", []))
+    words = [9, 0, program_memory(programs)//2, int(sound), int(data), len(programs), 0]
+    words.extend(item[key] for item in channels for key in POWER_FIELDS)
+    for values in wire_models(profile).values():
+        words.append(values[0])
+        for value in values[1:]:
+            words.extend((value & 65535, value >> 16))
+    for p in programs:
+        words.extend(struct.unpack("<7H", p["name"].encode("ascii").ljust(14, b"\0")))
+        words.extend((p["channel"], p["pwm_period_s"], len(p["steps"]), *tuning_wire(p)))
+        words.extend(step[key] for step in p["steps"] for key in STEP_FIELDS)
+    return words
+
+
+def bundle_crc(profile):
+    words = bundle_words(profile)
+    return zlib.crc32(struct.pack(f"<{len(words)-2}H", *words[2:]))
+
+
+def validate_bundle_targets(profile: dict) -> None:
+    """Every channel target and program step must fit the loaded model range."""
+    channels, _, _ = configuration_values(profile)
+    models = wire_models(profile)
+    ranges = {}
+    for channel, values in models.items():
+        if any(values):
+            model = decode_model(channel, values)
+            ranges[channel] = (model["control_min_c"], model["control_max_c"])
+        else:
+            ranges[channel] = LIMITS["target_c"]
+    for number, item in enumerate(channels, 1):
+        if item["enabled"]:
+            low, high = ranges[number]
+            if not low <= item["target_c"] <= high:
+                raise ValueError(f"H{number}: цель {item['target_c']} вне диапазона модели {low:g}–{high:g} °C")
+    for program in wire_programs(profile.get("programs", [])):
+        if not models[program["channel"]][0]:
+            raise ValueError(f"{program['name']}: для настроек регулирования включи тепловую модель канала")
+        low, high = ranges[program["channel"]]
+        for step in program["steps"]:
+            if not low <= step["target_c"] <= high:
+                raise ValueError(f"{program['name']}: цель {step['target_c']} вне диапазона "
+                                 f"модели {low:g}–{high:g} °C")
+
+
+def read_programs(stream, *, timeout=5, include_control=True):
+    count, selected = map(int, exchange(stream, "PGET", [0], timeout=timeout))
+    if not 0 <= selected <= count <= PROGRAM_COUNT:
+        raise ValueError("Некорректное число программ")
+    programs = []
+    for slot in range(1, count+1):
+        values = exchange(stream, "PGET", [slot], timeout=timeout)
+        if len(values) != 8 or int(values[0]) != slot:
+            raise ValueError("Некорректный заголовок PROGRAM")
+        n = int(values[4])
+        if not 1 <= n <= PROGRAM_STEPS:
+            raise ValueError("Некорректное число ступеней")
+        steps = []
+        for index in range(1, n+1):
+            step = exchange(stream, "SGET", [slot, index], timeout=timeout)
+            if len(step) != 7 or step[:2] != [slot, index]:
+                raise ValueError("Некорректный ответ STEP")
+            steps.append(dict(zip(STEP_FIELDS, step[2:])))
+        control = dict(zip(TUNING_DEFAULTS, map(int, values[5:])))
+        control["coast_allowance_c"] /= 4
+        programs.append({"name": values[1], "channel": int(values[2]), "pwm_period_s": int(values[3]),
+                         "steps": steps, "control": control})
+    return {"programs": normalize_programs(programs), "selected_program": selected}
+
+
+def upload_programs(stream, programs):
+    raise ValueError("Библиотека передаётся целым набором через upload_bundle / Apply RAM")
+
+
 def validate_profile(profile: dict, *, allow_incomplete: bool = False) -> None:
     if not isinstance(profile, dict) or type(profile.get("version")) is not int or profile["version"] != 1:
         raise ValueError("нужен TOML/JSON-профиль version=1")
+    if "models" in profile:
+        wire_models(profile)
     if "thermal_model" in profile and not allow_incomplete:
         encode_model(profile)
     if set(profile) - {"version", "channels", "sound", "data_output", "analysis", "oven",
-                       "calibration", "thermal_model", "heating_points", "gui"}:
+                       "calibration", "thermal_model", "models", "device", "heating_points",
+                       "gui", "programs", "selected_program"}:
         raise ValueError("неизвестные поля профиля")
+    if "programs" in profile:
+        normalize_programs(profile["programs"])
+    if "selected_program" in profile:
+        selected = profile["selected_program"]
+        if type(selected) is not int or not 0 <= selected <= len(profile.get("programs", [])):
+            raise ValueError("selected_program: некорректный номер программы")
     if "oven" in profile:
         _metadata(profile["oven"], ("id", "name", "notes"), temperature_keys=("max_temp_c",))
         ceiling = profile["oven"].get("max_temp_c")
@@ -279,6 +909,9 @@ def validate_profile(profile: dict, *, allow_incomplete: bool = False) -> None:
 
 def upload_profile(stream, profile: dict) -> dict:
     validate_profile(profile)
+    if "programs" in profile:
+        result = upload_bundle(stream, profile)
+        return read_bundle(stream, caps=result["caps"])
     if "thermal_model" in profile:
         return upload_model_profile(stream, profile)
     extended = any("pwm_period_s" in item for item in profile.get("channels", []))
@@ -357,7 +990,9 @@ def decode_model(channel: int, values: list[int]) -> dict:
     return model
 
 
-def read_profile(stream, channel=1, *, require_model=False) -> dict:
+def read_profile(stream, channel=1, *, require_model=False, include_programs=False) -> dict:
+    if include_programs:
+        return read_bundle(stream)
     try:
         config = get_config(stream, extended=True, timeout=1)
     except TimeoutError:

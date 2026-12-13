@@ -1,28 +1,33 @@
 """Main window: live heating curve, plan reference and recording controls."""
 
+import copy
 from pathlib import Path
 
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
-    QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox,
+    QDialog, QFileDialog, QLabel, QMainWindow, QMessageBox, QSplitter,
     QToolBar, QVBoxLayout, QWidget,
 )
 
 try:
     from .. import controller_link as link
+    from ..profile_io import save_profile
     from ..read_telemetry import select_port
     from .config import OvenConfig
-    from .serial_worker import ConfigWorker, SerialWorker
-    from .session import CsvRecorder, SessionBuffer, plan_series
+    from .link_worker import LinkWorker
+    from .program_editor import ProgramEditor
+    from .session import CsvRecorder, EventLog, SessionBuffer, plan_series
     from .settings_dialog import SettingsDialog
 except ImportError:  # Running as ``python -m gui`` from the scripts directory.
     import controller_link as link
+    from profile_io import save_profile
     from read_telemetry import select_port
     from gui.config import OvenConfig
-    from gui.serial_worker import ConfigWorker, SerialWorker
-    from gui.session import CsvRecorder, SessionBuffer, plan_series
+    from gui.link_worker import LinkWorker
+    from gui.program_editor import ProgramEditor
+    from gui.session import CsvRecorder, EventLog, SessionBuffer, plan_series
     from gui.settings_dialog import SettingsDialog
 
 
@@ -40,16 +45,27 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.config = config or OvenConfig.default()
         self.session = SessionBuffer()
-        self.worker: SerialWorker | None = None
-        self.config_worker: ConfigWorker | None = None
+        self.link: LinkWorker | None = None
         self.recorder: CsvRecorder | None = None
+        self.device_caps: dict = {}
+        self.device_state: dict = {}
+        self.device_status: dict = {}
+        self.device_diag: dict = {}
+        self.device_models: dict = {}
+        self.event_log: EventLog | None = None
+        self._active_bundle: dict | None = None
+        self._snapshot_paths: dict[int, Path] = {}
+        self._device_ready = False
+        self._draft_dirty = False
+        self._start_pending = False
         self._drawn_revision = -1
         self._exported_rows = 0
         self._saved_rows = 0
         self._restart_items: list[pg.InfiniteLine] = []
 
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(1100, 650)
         self._build_plot()
+        self._build_central()
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
@@ -62,6 +78,10 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(REFRESH_MS)
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(500)
+        self.poll_timer.timeout.connect(self._poll_device)
+        self.poll_timer.start()
         self.refresh()
 
     # ------------------------------------------------------------------ UI
@@ -88,16 +108,20 @@ class MainWindow(QMainWindow):
             labelOpts={"position": 0.05, "color": PLAN_COLOR},
         )
         self.plot.addItem(self.ceiling_line)
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.plot)
-        self.setCentralWidget(container)
+    def _build_central(self) -> None:
+        self.editor = ProgramEditor(self.config)
+        self.editor.changed.connect(self._draft_changed)
+        self.editor.selection_changed.connect(self._program_selected)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.editor)
+        splitter.addWidget(self.plot)
+        splitter.setSizes([420, 900])
+        self.setCentralWidget(splitter)
 
     def _build_actions(self) -> None:
         self.capture_action = QAction("Подключиться", self)
         self.capture_action.setToolTip(
-            "Начать запись телеметрии. Нагрев запускается и останавливается кнопками панели контроллера.")
+            "Подключиться к контроллеру и записывать телеметрию. Подключение не запускает нагрев.")
         self.capture_action.triggered.connect(self.toggle_capture)
 
         self.open_action = QAction("Открыть файл печи…", self)
@@ -124,14 +148,46 @@ class MainWindow(QMainWindow):
         self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
         self.settings_action.triggered.connect(self.open_settings)
 
-        self.read_action = QAction("Прочитать настройки из контроллера", self)
-        self.read_action.setToolTip("HT1 GET: нагрев должен быть остановлен на панели.")
+        self.read_action = QAction("Прочитать набор из контроллера", self)
+        self.read_action.setToolTip("INFO, CSTATE, GET2, MGET, PGET и SGET; чтение разрешено при нагреве.")
         self.read_action.triggered.connect(self.read_controller)
 
-        self.write_action = QAction("Записать настройки в контроллер", self)
-        self.write_action.setToolTip(
-            "HT1 SET: нагрев должен быть остановлен, LCD исправен. Запись не запускает нагрев.")
+        self.import_action = QAction("Заменить редактор набором из контроллера…", self)
+        self.import_action.setToolTip(
+            "Заменить черновик последним прочитанным набором. Файл TOML не сохраняется автоматически.")
+        self.import_action.triggered.connect(self.import_controller)
+
+        self.apply_action = QAction("Применить в RAM", self)
+        self.apply_action.setToolTip("CBEGIN…CAPPLY: без записи flash и без запуска нагрева.")
+        self.apply_action.triggered.connect(self.apply_controller)
+
+        self.write_action = QAction("Сохранить во flash", self)
+        self.write_action.setToolTip("CBEGIN…CCOMMIT: нагрев должен быть остановлен.")
         self.write_action.triggered.connect(self.write_controller)
+
+        self.csave_action = QAction("Сохранить активное (CSAVE)", self)
+        self.csave_action.triggered.connect(self.csave_controller)
+
+        self.restore_action = QAction("Восстановить сохранённое", self)
+        self.restore_action.triggered.connect(self.restore_controller)
+
+        self.select_action = QAction("Выбрать в контроллере", self)
+        self.select_action.setToolTip("SELECT: выбор без запуска и без записи во flash.")
+        self.select_action.triggered.connect(self.select_controller)
+
+        self.start_action = QAction("Запустить выбранную", self)
+        self.start_action.setToolTip(
+            "При необходимости загрузить текущий набор в RAM, выбрать программу и запустить нагрев автономно.")
+        self.start_action.triggered.connect(self.start_controller)
+
+        self.stop_action = QAction("Стоп", self)
+        self.stop_action.setToolTip("STOP: выключает оба выхода и не снимает аварию.")
+        self.stop_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.stop_action.triggered.connect(self.stop_controller)
+        for action in (self.read_action, self.apply_action, self.write_action,
+                       self.csave_action, self.restore_action, self.select_action,
+                       self.start_action, self.stop_action):
+            action.setEnabled(False)
 
         self.follow_action = QAction("Следовать за временем", self)
         self.follow_action.setCheckable(True)
@@ -161,7 +217,16 @@ class MainWindow(QMainWindow):
         oven_menu.addAction(self.settings_action)
         oven_menu.addSeparator()
         oven_menu.addAction(self.read_action)
+        oven_menu.addAction(self.import_action)
+        oven_menu.addAction(self.apply_action)
         oven_menu.addAction(self.write_action)
+        oven_menu.addSeparator()
+        oven_menu.addAction(self.csave_action)
+        oven_menu.addAction(self.restore_action)
+        oven_menu.addAction(self.select_action)
+        oven_menu.addSeparator()
+        oven_menu.addAction(self.start_action)
+        oven_menu.addAction(self.stop_action)
 
         view_menu = self.menuBar().addMenu("Вид")
         view_menu.addAction(self.follow_action)
@@ -175,7 +240,13 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("Запись", self)
         toolbar.setMovable(False)
         toolbar.addAction(self.capture_action)
+        toolbar.addAction(self.start_action)
+        toolbar.addAction(self.stop_action)
         toolbar.addAction(self.settings_action)
+        toolbar.addSeparator()
+        toolbar.addAction(self.apply_action)
+        toolbar.addAction(self.write_action)
+        toolbar.addAction(self.select_action)
         toolbar.addSeparator()
         toolbar.addAction(self.follow_action)
         toolbar.addAction(self.auto_y_action)
@@ -187,6 +258,7 @@ class MainWindow(QMainWindow):
         self.status_port = QLabel("Порт: не выбран")
         self.status_file = QLabel("Файл: —")
         self.status_count = QLabel("Отсчётов: 0")
+        self.status_program = QLabel("Программа: —")
         self.status_h1 = QLabel("H1: —")
         self.status_h2 = QLabel("H2: —")
         bar = self.statusBar()
@@ -194,6 +266,7 @@ class MainWindow(QMainWindow):
         bar.addPermanentWidget(self.status_port)
         bar.addPermanentWidget(self.status_file)
         bar.addPermanentWidget(self.status_count)
+        bar.addPermanentWidget(self.status_program)
         bar.addPermanentWidget(self.status_h1)
         bar.addPermanentWidget(self.status_h2)
 
@@ -202,6 +275,42 @@ class MainWindow(QMainWindow):
     def _update_title(self) -> None:
         source = str(self.config.path) if self.config.path else "файл не выбран"
         self.setWindowTitle(f"Печь: {self.config.name} — {source}")
+
+    def _active_state(self) -> dict:
+        return dict(self._active_bundle.get("state", {})) if self._active_bundle else {}
+
+    def _active_ready(self) -> bool:
+        """The snapshot describes the device only while its hash still matches."""
+        if not self._active_bundle or not self.device_state:
+            return False
+        active = self._active_state().get("active_hash")
+        return active is not None and active == self.device_state.get("active_hash")
+
+    def _active_programs(self) -> tuple[dict, ...]:
+        if not self._active_ready():
+            return ()
+        return tuple(self._active_bundle.get("programs", []))
+
+    def _active_program(self, slot: int) -> dict | None:
+        programs = self._active_programs()
+        return programs[slot - 1] if 1 <= slot <= len(programs) else None
+
+    def _slot_for_program(self, program) -> int | None:
+        """Map the draft program to the device slot only by exact wire content."""
+        if program is None:
+            return 0
+        wire = link.wire_programs([program.to_dict()])[0]
+        for slot, active in enumerate(self._active_programs(), 1):
+            if active == wire:
+                return slot
+        return None
+
+    def _set_active_bundle(self, bundle: dict) -> None:
+        snapshot = copy.deepcopy(bundle)
+        snapshot["programs"] = link.wire_programs(bundle.get("programs", []))
+        snapshot["state"] = dict(bundle.get("state", {}))
+        snapshot["models"] = dict(bundle.get("models", {}))
+        self._active_bundle = snapshot
 
     def _update_ceiling(self) -> None:
         self.ceiling_line.setValue(float(self.config.max_temp_c))
@@ -218,7 +327,17 @@ class MainWindow(QMainWindow):
         self.plot.setYRange(0, max(top, 1.0), padding=0)
 
     def _update_plan(self) -> None:
-        times, values = plan_series(self.config.points, self.config.max_temp_c)
+        program = self.editor.current_program() if hasattr(self, "editor") else None
+        if program is None:
+            times, values = plan_series(self.config.points, self.config.max_temp_c)
+        else:
+            times, values = [], []
+            moment = self.session.duration if self.session.time else 0.0
+            for step in program.steps:
+                duration = step.hold_min * 60 if step.hold_min else 15 * 60
+                times.extend((moment, moment + duration))
+                values.extend((step.target_c, step.target_c))
+                moment += duration
         self.plan_curve.setData(times, values)
 
     def _clear_restart_marks(self) -> None:
@@ -236,18 +355,14 @@ class MainWindow(QMainWindow):
             self._restart_items.append(line)
 
     def _update_target_lines(self) -> None:
-        """Show setpoints from telemetry: h1_target_c/h2_target_c as flat dashed lines."""
-        if not self.session.time:
-            self.target_h1.setData([], [])
-            self.target_h2.setData([], [])
-            return
-        end = self.session.time[-1]
+        """Actual setpoint history from telemetry, not the selected draft program."""
         for channel, curve in ((1, self.target_h1), (2, self.target_h2)):
-            values = [value for value in self.session.targets[channel] if value == value]
-            if values:
-                curve.setData([0, end], [values[-1], values[-1]])
-            else:
-                curve.setData([], [])
+            times, values = [], []
+            for moment, value in zip(self.session.time, self.session.targets[channel]):
+                if value == value:
+                    times.append(moment)
+                    values.append(value)
+            curve.setData(times, values, connect="finite")
 
     def reset_view(self) -> None:
         plan_end = sum(point.minutes * 60 for point in self.config.points)
@@ -292,7 +407,7 @@ class MainWindow(QMainWindow):
             else:
                 label.setText(f"H{channel}: {current:.2f} °C{goal}, выход {output}")
         row = self.session.last_row()
-        if self.worker is None:
+        if self.link is None:
             if not self.session.time:
                 self.status_mode.setText("Остановлено")
             elif self._saved_rows:
@@ -300,18 +415,19 @@ class MainWindow(QMainWindow):
             else:
                 self.status_mode.setText("Запись остановлена — данные только в памяти")
             return
-        if row is None:
+        if row is None and not self.device_status:
             self.status_mode.setText("Ожидаю данные. Включи Options → Data output → On.")
             return
-        fault = int(row.get("fault", "0") or 0)
-        channel = int(row.get("fault_channel", "0") or 0)
+        fault = int(self.device_status.get("fault", (row or {}).get("fault", 0)) or 0)
+        channel = int(self.device_status.get("fault_channel", (row or {}).get("fault_channel", 0)) or 0)
         if fault:
             detail = FAULT_TEXT.get(fault, f"код {fault}")
             where = f", H{channel}" if channel else ""
             self.status_mode.setText(f"Ошибка контроллера: {detail}{where}")
             return
-        state = "идёт нагрев" if row.get("running") == "1" else "нагрев остановлен"
-        self.status_mode.setText(f"Подключено: {state}; Start/Stop — кнопками панели")
+        running = self.device_status.get("running", (row or {}).get("running") == "1")
+        state = "идёт нагрев" if running else "нагрев остановлен"
+        self.status_mode.setText(f"Подключено: {state}")
 
     # ------------------------------------------------------------ capture
 
@@ -331,13 +447,93 @@ class MainWindow(QMainWindow):
         return None
 
     def toggle_capture(self) -> None:
-        if self.worker is None:
+        if self.link is None:
             self.start_capture()
         else:
             self.stop_capture()
 
+    def _actual_target(self) -> int | None:
+        selected = int(self.device_status.get("selected", 0))
+        program = self._active_program(selected)
+        if program is not None:
+            steps = program["steps"]
+            stage = max(1, min(int(self.device_status.get("stage", 1)), len(steps)))
+            return steps[stage - 1]["target_c"]
+        row = self.session.last_row()
+        if row:
+            for channel in (1, 2):
+                if row.get(f"h{channel}_enabled") == "1" and row.get(f"h{channel}_target_c"):
+                    return int(row[f"h{channel}_target_c"])
+        return None
+
     def _open_recorder(self) -> CsvRecorder:
-        return CsvRecorder(self.config.resolve_csv_path(unique=True))
+        return CsvRecorder(self.config.resolve_csv_path(
+            unique=True, target_c=self._actual_target()))
+
+    def _log_event(self, event: str, **data) -> None:
+        if self.event_log is not None:
+            self.event_log.write(event, **data)
+
+    def _start_event_log(self) -> None:
+        if self.recorder is None:
+            return
+        path = self.recorder.path.with_name(self.recorder.path.stem + ".events.jsonl")
+        try:
+            self.event_log = EventLog(path)
+        except OSError:
+            self.event_log = None
+            return
+        state = self._active_state()
+        snapshot = None
+        if state.get("active_hash") is not None:
+            try:
+                snapshot = self._snapshot_paths.get(int(state["active_hash"]))
+            except (TypeError, ValueError):
+                snapshot = None
+        self._log_event("segment_start", hash=state.get("active_hash"),
+                        state=state, status=self.device_status, caps=self.device_caps,
+                        snapshot=snapshot.name if snapshot else None,
+                        programs=[program["name"] for program in self._active_programs()])
+
+    def _write_snapshot(self) -> Path | None:
+        """Immutable sidecar for the device set, one file per active hash."""
+        if self.recorder is None or not self._active_bundle or not self._active_ready():
+            return None
+        state = self._active_state()
+        try:
+            value = int(state.get("active_hash"))
+        except (TypeError, ValueError):
+            return None
+        existing = self._snapshot_paths.get(value)
+        if existing is not None and existing.exists():
+            return existing
+        path = self.recorder.path.with_name(
+            f"{self.recorder.path.stem}-applied-{value:08x}.toml")
+        if path.exists():
+            self._snapshot_paths[value] = path
+            return path
+        bundle = self._active_bundle
+        profile = {"version": 1,
+                   "channels": [copy.deepcopy(item) for item in bundle.get("channels", [])],
+                   "programs": [copy.deepcopy(item) for item in bundle.get("programs", [])]}
+        for key in ("sound", "data_output", "selected_program"):
+            if key in bundle:
+                profile[key] = copy.deepcopy(bundle[key])
+        models = {str(channel): copy.deepcopy(model)
+                  for channel, model in bundle.get("models", {}).items() if model}
+        if models:
+            profile["models"] = models
+            profile["thermal_model"] = copy.deepcopy(next(iter(models.values())))
+        device = {key: state.get(key) for key in
+                  ("revision", "active_hash", "saved_hash", "dirty", "ram") if key in state}
+        if device:
+            profile["device"] = device
+        try:
+            save_profile(path, profile)
+        except (OSError, ValueError):
+            return None
+        self._snapshot_paths[value] = path
+        return path
 
     def start_capture(self) -> None:
         try:
@@ -348,38 +544,54 @@ class MainWindow(QMainWindow):
         port = self._resolve_port()
         if not port:
             return
-        try:
-            self.recorder = self._open_recorder()
-        except (OSError, ValueError) as error:
-            self._error("Не удалось создать CSV",
-                        f"{error}\nПроверь gui.csv в файле печи. Запись не начата.")
-            return
         self.session.clear()
         self._clear_restart_marks()
         self._drawn_revision = -1
         self._exported_rows = 0
         self._saved_rows = 0
-        worker = SerialWorker(port, self.config.baud, self)
-        worker.sample.connect(self._on_sample)
-        worker.skipped.connect(self._on_skipped)
-        worker.failed.connect(self._on_capture_failed)
-        worker.finished.connect(self._on_capture_finished)
-        self.worker = worker
-        self.capture_action.setText("Остановить запись")
-        self.read_action.setEnabled(False)
-        self.write_action.setEnabled(False)
+        self._device_ready = False
+        self.device_status = {}
+        self._active_bundle = None
+        self._snapshot_paths.clear()
+        self._recording = True
+        link_worker = LinkWorker(port, self.config.baud, self)
+        link_worker.sample.connect(self._on_sample)
+        link_worker.skipped.connect(self._on_skipped)
+        link_worker.connected.connect(self._link_connected)
+        link_worker.disconnected.connect(self._link_disconnected)
+        link_worker.job_done.connect(self._on_job_done)
+        link_worker.job_failed.connect(self._on_job_failed)
+        link_worker.job_unknown.connect(self._on_job_unknown)
+        link_worker.finished.connect(self._on_capture_finished)
+        self.link = link_worker
+        self.capture_action.setText("Отключиться")
+        self.capture_action.setEnabled(True)
         self.status_port.setText(f"Порт: {port}, {self.config.baud}")
-        self.status_file.setText(f"Файл: {self.recorder.path.name}")
-        self.statusBar().showMessage(f"Пишу в {self.recorder.path}", 8000)
+        self.status_file.setText("Файл: —")
         self.status_mode.setText("Подключение…")
-        worker.start()
+        link_worker.start()
 
     def stop_capture(self) -> None:
-        if self.worker is None:
+        if self.link is None:
             return
+        self._recording = False
         self.capture_action.setEnabled(False)
-        self.status_mode.setText("Остановка записи…")
-        self.worker.request_stop()
+        self.status_mode.setText("Отключение…")
+        self.link.request_stop()
+
+    def _ensure_recorder(self) -> None:
+        if self.recorder is not None or not getattr(self, "_recording", False):
+            return
+        try:
+            self.recorder = self._open_recorder()
+        except (OSError, ValueError) as error:
+            self._recording = False
+            self._error("Не удалось создать CSV", str(error))
+            return
+        self.status_file.setText(f"Файл: {self.recorder.path.name}")
+        self._write_snapshot()
+        self._start_event_log()
+        self.statusBar().showMessage(f"Пишу в {self.recorder.path}", 8000)
 
     def _on_sample(self, event) -> None:
         try:
@@ -387,6 +599,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             self.session.skipped += 1
             return
+        self._ensure_recorder()
         if self.recorder is None:
             return
         try:
@@ -403,34 +616,272 @@ class MainWindow(QMainWindow):
     def _on_skipped(self, count: int) -> None:
         self.session.skipped = count
 
-    def _on_capture_failed(self, text: str) -> None:
-        self.status_mode.setText("Ошибка порта")
-        self._error("Запись остановлена",
-                    text + "\n\nПринятые отсчёты уже записаны в CSV на диске.")
+    def _link_connected(self) -> None:
+        self.status_mode.setText("Связь установлена; читаю состояние контроллера…")
+        self._device_ready = False
+        self._update_start_action()
+        for action in (self.read_action, self.import_action, self.apply_action,
+                       self.write_action, self.csave_action, self.restore_action,
+                       self.select_action, self.stop_action):
+            action.setEnabled(True)
+        # A fresh connection always starts with a new snapshot; never replay a queue.
+        self._submit("sync", lambda stream: link.read_bundle(
+            stream, caps=getattr(stream.worker, "caps", None)))
+
+    def _link_disconnected(self, text: str) -> None:
+        self.status_mode.setText(text)
+        self._device_ready = False
+        self._start_pending = False
+        self._update_start_action()
+        self._active_bundle = None
+        self.device_state = {}
+        self.device_status = {}
+        self.device_diag = {}
+        self.status_program.setText("Программа: —")
+        self._close_recorder()
+        for action in (self.read_action, self.import_action, self.apply_action,
+                       self.write_action, self.csave_action, self.restore_action,
+                       self.select_action, self.stop_action):
+            action.setEnabled(False)
+
+    def _submit(self, name: str, function, *, priority: bool = False) -> None:
+        if self.link is None:
+            self._info("Нет связи", "Сначала подключись к контроллеру.")
+            return
+        try:
+            return self.link.submit(name, function, priority=priority)
+        except RuntimeError as error:
+            self._error("Очередь команд", str(error))
+
+    def _on_job_done(self, token: int, name: str, result) -> None:
+        if name == "start":
+            self._start_pending = False
+            self.device_caps = result.get("caps", {})
+            self.device_state = result["state"]
+            self.device_status = result["status"]
+            self.device_models = result["bundle"].get("models", {})
+            self._set_active_bundle(result["bundle"])
+            self._device_ready = True
+            snapshot = self._write_snapshot()
+            self._log_event("start", program=result["program_name"], session=result["session"],
+                            hash=result["hash"], uploaded=result["uploaded"], ack=result["ack"],
+                            snapshot=snapshot.name if snapshot else None)
+            try:
+                self._draft_dirty = link.bundle_crc(self.config.upload_profile()) != result["hash"]
+            except (ValueError, TypeError):
+                self._draft_dirty = True
+            if self.device_status["running"]:
+                message = f"Запущена {result['program_name']}"
+                if result["uploaded"]:
+                    message += "; набор загружен в RAM"
+                if result.get("reconciled"):
+                    message += "; ACK потерян, запуск подтверждён состоянием"
+            else:
+                message = "Запуск принят, но сеанс уже остановлен; проверь состояние контроллера"
+            self.status_mode.setText(message)
+            self.statusBar().showMessage(message, 15000)
+            self._update_program_status()
+        elif name in ("read", "sync"):
+            self.device_caps = result.get("caps", {})
+            self.device_state = result.get("state", {})
+            self.device_models = result.get("models", {})
+            self._set_active_bundle(result)
+            snapshot = self._write_snapshot()
+            self._log_event("bundle", hash=self.device_state.get("active_hash"),
+                            saved_hash=self.device_state.get("saved_hash"),
+                            snapshot=snapshot.name if snapshot else None,
+                            programs=[program["name"]
+                                      for program in self._active_bundle.get("programs", [])])
+            self._device_ready = True
+            self._update_program_status()
+            if self._draft_dirty:
+                message = ("Набор прочитан; черновик не изменён. "
+                           "Для замены используй «Печь → Заменить редактор…»")
+            else:
+                message = "Набор прочитан; черновик не изменён"
+            self.statusBar().showMessage(message, 10000)
+            self._submit("status", lambda stream: link.status(stream))
+        elif name in ("apply", "save"):
+            self.device_state = result.get("state", {})
+            self._draft_dirty = False
+            reconciled = bool(result.get("reconciled"))
+            self._log_event(name, hash=result.get("hash"), state=self.device_state,
+                            ack=result.get("ack", True), reconciled=reconciled)
+            if reconciled:
+                message = (f"Набор применён, CRC32 {result.get('hash', 0):08x}; "
+                           "ACK потерян, состояние сверено по CSTATE")
+            else:
+                message = f"Набор применён, CRC32 {result.get('hash', 0):08x}"
+            self.statusBar().showMessage(message, 10000)
+            self._submit("sync", lambda stream: link.read_bundle(
+                stream, caps=getattr(stream.worker, "caps", None)))
+        elif name == "status":
+            self.device_status = result
+            self._update_program_status()
+        elif name == "diag":
+            self.device_diag = result
+            self._update_program_status()
+        elif name in ("csave", "crestore"):
+            self.device_state = result
+            if name == "crestore":
+                self._active_bundle = None
+                self._device_ready = False
+                self.device_models = {}
+                self.device_diag = {}
+                self._submit("sync", lambda stream: link.read_bundle(
+                    stream, caps=getattr(stream.worker, "caps", None)))
+            elif self._active_ready():
+                self._active_bundle["state"] = dict(result)
+            self._log_event(name, state=result)
+            self.statusBar().showMessage(
+                "Активный набор сохранён во flash" if name == "csave"
+                else "Восстановлен сохранённый набор", 8000)
+        elif name == "select":
+            self.device_state = result.get("state", {})
+            self.device_status = result.get("status", {})
+            if self._active_ready():
+                self._active_bundle["state"] = dict(self.device_state)
+            self._log_event("select", state=self.device_state, status=self.device_status)
+            self.statusBar().showMessage("Выбор программы изменён без запуска", 8000)
+            self._update_program_status()
+        elif name == "stop":
+            state = result.get("status") if isinstance(result, dict) else None
+            if state:
+                self.device_status = state
+                self._update_program_status()
+            self._log_event("stop", status=result)
+            acked = bool(result.get("ack", True)) if isinstance(result, dict) else True
+            verified = bool(result.get("verified", False)) if isinstance(result, dict) else False
+            running = result.get("running") if isinstance(result, dict) else None
+            if not acked and verified and running == 0:
+                message = "STOP: ACK потерян, но STATUS подтверждает остановку"
+            elif not acked:
+                message = "STOP: подтверждение не получено, состояние выходов не доказано"
+            elif not verified:
+                message = "STOP: команда принята, но STATUS не подтвердил остановку"
+            elif running:
+                message = "STOP: контроллер сообщает, что нагрев продолжается"
+            else:
+                message = "STOP: оба выхода выключены"
+            self.statusBar().showMessage(message, 10000)
+        self._update_start_action()
+
+    def _on_job_failed(self, token: int, name: str, text: str) -> None:
+        if name == "start":
+            self._start_pending = False
+            self._update_start_action()
+        self._log_event("job_failed", name=name, error=text)
+        self.status_mode.setText(text)
+        if "STOP" in text and name != "stop":
+            self.statusBar().showMessage(text, 8000)
+            return
+        if name == "stop":
+            self._info("STOP", f"{text}\n\nСостояние выходов не подтверждено.")
+            return
+        if name in ("select", "start") and ("STALE" in text or "изменил" in text or "актив" in text.lower()):
+            self._device_ready = False
+            self._update_start_action()
+            self._info("Запуск отменён" if name == "start" else "SELECT",
+                       "Активный набор изменился. Читаю его заново; "
+                       "повтори выбор после завершения синхронизации.")
+            self._submit("sync", lambda stream: link.read_bundle(
+                stream, caps=getattr(stream.worker, "caps", None)))
+            return
+        if name in ("sync", "status", "diag"):
+            return
+        self._error("Команда не выполнена", text)
+
+    def _on_job_unknown(self, token: int, name: str, text: str) -> None:
+        self._log_event("job_unknown", name=name, error=text)
+        self.status_mode.setText(text)
+        if name == "start":
+            self._start_pending = False
+            self._device_ready = False
+            self._active_bundle = None
+            self._update_start_action()
+            self.statusBar().showMessage(
+                "Результат запуска неизвестен. Читаю состояние; автоматического повтора Start нет.", 20000)
+            self._submit("sync", lambda stream: link.read_bundle(
+                stream, caps=getattr(stream.worker, "caps", None)))
+            return
+        if name in ("apply", "save"):
+            self._info("Результат применения неизвестен",
+                       f"{text}\n\nCABORT не откатывает уже применённый набор. "
+                       "Перечитываю CSTATE и фактический набор.")
+            self._submit("sync", lambda stream: link.read_bundle(
+                stream, caps=getattr(stream.worker, "caps", None)))
+            return
+        self._error("Результат команды неизвестен", text)
+
+    def _update_program_status(self) -> None:
+        self.editor.set_capacity(self.device_caps)
+        state = self.device_status
+        if not state:
+            return
+        phases = {0: "остановлен", 1: "подход", 2: "выдержка", 3: "пауза",
+                  4: "завершено", 5: "ошибка"}
+        selected = int(state.get("selected", 0))
+        program = self._active_program(selected)
+        if program is not None:
+            text = (f"Программа: {program['name']}, "
+                    f"ступень {state['stage']}/{len(program['steps'])}")
+        elif selected:
+            text = f"Программа: слот {selected} — прочитай набор"
+        else:
+            text = "Программа: Manual"
+        text += f", {phases.get(int(state.get('phase', 0)), '—')}"
+        remaining = int(state.get("remaining_ms", 0))
+        if remaining != 0xFFFFFFFF and selected:
+            text += f", осталось {remaining // 60000}:{remaining // 1000 % 60:02d}"
+        if self.device_diag:
+            text += f", P={self.device_diag.get('power_permille', 0) / 10:.0f}%"
+        self.status_program.setText(text)
+        if self.device_state:
+            state = self.device_state
+            self.status_program.setToolTip(
+                f"revision {state.get('revision')}, "
+                f"active {state.get('active_hash', 0):08x}, "
+                f"saved {state.get('saved_hash', 0):08x}, "
+                f"dirty {state.get('dirty')}, RAM {state.get('ram')}")
+
+    def _poll_device(self) -> None:
+        if self.link is None or not self._device_ready or not self.link.idle:
+            return
+        channel = 1
+        program = self.editor.current_program()
+        if program is not None:
+            channel = program.channel
+        if getattr(self, "_poll_diag", False):
+            self._submit("diag", lambda stream: link.diag(stream, channel))
+        else:
+            self._submit("status", lambda stream: link.status(stream))
+        self._poll_diag = not getattr(self, "_poll_diag", False)
 
     def _close_recorder(self) -> None:
         recorder, self.recorder = self.recorder, None
         if recorder is None:
             return
+        self._log_event("segment_end", rows=recorder.rows)
+        if self.event_log is not None:
+            self.event_log.close()
+            self.event_log = None
         try:
             recorder.close()
         except OSError:
             pass
         self._saved_rows = recorder.rows
+        self._snapshot_paths.clear()
         self.status_file.setText(f"Файл: {recorder.path.name} ({recorder.rows})")
 
     def _on_capture_finished(self) -> None:
-        accepted = self.worker.accepted if self.worker is not None else 0
+        accepted = self.link.accepted if self.link is not None else 0
         self._close_recorder()
-        self.worker = None
+        self.link = None
+        self._recording = False
         self.capture_action.setText("Подключиться")
         self.capture_action.setEnabled(True)
-        self.read_action.setEnabled(True)
-        self.write_action.setEnabled(True)
-        if accepted:
-            self.status_mode.setText("Запись остановлена — CSV на диске, экспорт сделает копию")
-        else:
-            self.status_mode.setText("Остановлено: данные не приняты")
+        self.status_mode.setText("Отключено" if not accepted
+                                 else "Отключено — CSV на диске, экспорт сделает копию")
         self.refresh()
 
     # ----------------------------------------------------------- settings
@@ -443,6 +894,8 @@ class MainWindow(QMainWindow):
 
     def apply_config(self, config: OvenConfig) -> None:
         self.config = config
+        self._draft_dirty = False
+        self.editor.set_config(config)
         self._update_title()
         self._update_plan()
         self._update_ceiling()
@@ -526,97 +979,146 @@ class MainWindow(QMainWindow):
 
     # -------------------------------------------------------- controller
 
-    def _exchange(self, operation: str, profile: dict | None = None) -> None:
-        if self.worker is not None:
-            self._info("Идёт запись",
-                       "Останови запись: обмен настройками требует монопольного доступа к порту.")
-            return
-        if self.config_worker is not None:
-            return
-        port = self._resolve_port()
-        if not port:
-            return
-        worker = ConfigWorker(port, self.config.baud, operation, profile, self)
-        worker.succeeded.connect(self._on_config_result)
-        worker.failed.connect(self._on_config_failed)
-        worker.finished.connect(self._on_config_finished)
-        self.config_worker = worker
-        self.read_action.setEnabled(False)
-        self.write_action.setEnabled(False)
-        self.capture_action.setEnabled(False)
-        self.status_mode.setText("Обмен настройками с контроллером…")
-        worker.start()
+    def _draft_changed(self) -> None:
+        self._draft_dirty = True
+        self.statusBar().showMessage(
+            "Черновик изменён на ПК; на контроллер пока не отправлен", 5000)
 
-    def read_controller(self) -> None:
-        self._exchange("get", self.config.upload_profile())
+    def _program_selected(self, program) -> None:
+        self._update_plan()
+        self._update_start_action()
 
-    def write_controller(self) -> None:
+    def _update_start_action(self) -> None:
+        state = self.device_status
+        self.start_action.setEnabled(
+            self.link is not None and self._device_ready and not self._start_pending
+            and self.editor.current_program() is not None
+            and not state.get("running") and not state.get("fault") and state.get("lcd_ok", 1))
+
+    def _link_profile(self) -> dict | None:
         profile = self.config.upload_profile()
+        if "thermal_model" not in profile and not profile.get("models"):
+            answer = QMessageBox.question(
+                self, "Нет модели в файле",
+                "В файле печи нет thermal_model. Полный набор передаст пустые модели "
+                "и отключит Profile на контроллере. Продолжить?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
+        if not self.config.programs and not self.config._programs_present:
+            answer = QMessageBox.question(
+                self, "Нет программ в файле",
+                "В файле печи нет секции programs. Полный набор очистит библиотеку "
+                "программ на контроллере. Продолжить?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return None
         try:
             link.validate_profile(profile)
+            link.validate_bundle_targets(profile)
         except ValueError as error:
-            self._error("Настройки не готовы", str(error))
+            self._error("Набор не готов", str(error))
+            return None
+        return profile
+
+    def read_controller(self) -> None:
+        if self.link is None:
+            self._info("Нет связи", "Сначала подключись к контроллеру.")
             return
-        self._exchange("set", profile)
+        self._submit("read", lambda stream: link.read_bundle(
+            stream, caps=getattr(stream.worker, "caps", None)))
 
-    def _on_config_result(self, operation: str, result: dict) -> None:
-        if operation == "get":
-            if "thermal_model" in result:
-                self.config.extra["thermal_model"] = result["thermal_model"]
-            for item in result.get("channels", []):
-                try:
-                    channel = self.config.channel(item["channel"])
-                except ValueError:
-                    continue
-                for key in link.POWER_FIELDS:
-                    if key in item:
-                        setattr(channel, key, item[key])
-            for key in ("sound", "data_output"):
-                if key in result:
-                    self.config.extra[key] = result[key]
-            if self.config.path is not None:
-                try:
-                    self.config.save()
-                except (OSError, ValueError, FileExistsError) as error:
-                    self._error("Настройки прочитаны, но файл не сохранён", str(error))
-            self._info("Настройки прочитаны", self._describe(result)
-                       + "\n\nНагрев не запускается. Start/Stop — кнопками панели контроллера.")
-        else:
-            self._info("Настройки записаны",
-                       "Контроллер сохранил настройки во flash, обратное чтение совпало.\n"
-                       + self._describe(result) + "\n"
-                       "Нагрев не запущен. Start/Stop — кнопками панели контроллера.")
+    def import_controller(self) -> None:
+        if not self._active_bundle or not self._active_ready():
+            self._info("Нет активного снимка",
+                       "Сначала прочитай набор из контроллера. "
+                       "Автосинхронизация сама редактор не заменяет.")
+            if self.link is not None:
+                self._submit("sync", lambda stream: link.read_bundle(
+                    stream, caps=getattr(stream.worker, "caps", None)))
+            return
+        answer = QMessageBox.question(
+            self, "Заменить редактор",
+            "Заменить текущий черновик последним прочитанным набором контроллера?\n\n"
+            "Файл TOML не будет сохранён автоматически: после замены его нужно "
+            "сохранить отдельной командой.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.config.apply_device_bundle(self._active_bundle)
+        self._draft_dirty = False
+        self.editor.set_config(self.config)
         self._update_plan()
+        self._update_ceiling()
+        self.statusBar().showMessage(
+            "Редактор заменён набором контроллера; файл печи не перезаписан", 10000)
 
-    def _on_config_failed(self, text: str) -> None:
-        self._error("Обмен с контроллером не удался", text)
+    def apply_controller(self) -> None:
+        profile = self._link_profile()
+        if profile is not None:
+            self._submit("apply", lambda stream: link.upload_bundle(
+                stream, profile, mode="apply", caps=getattr(stream.worker, "caps", None)))
 
-    def _on_config_finished(self) -> None:
-        self.config_worker = None
-        self.read_action.setEnabled(True)
-        self.write_action.setEnabled(True)
-        self.capture_action.setEnabled(True)
-        self.status_mode.setText("Обмен настройками завершён")
+    def write_controller(self) -> None:
+        profile = self._link_profile()
+        if profile is not None:
+            self._submit("save", lambda stream: link.upload_bundle(
+                stream, profile, mode="save", caps=getattr(stream.worker, "caps", None)))
 
-    @staticmethod
-    def _describe(config: dict) -> str:
-        lines = []
-        for item in config.get("channels", []):
-            lines.append(f"H{item['channel']}: Enable={item['enabled']}, "
-                         f"Temp={item['target_c']} °C, Time={item['minutes']} мин "
-                         f"(0=Inf), Lead={item['lead_s']} с")
-            if "pwm_period_s" in item:
-                lines[-1] += f", PWM={item['pwm_period_s']} с"
-        for key, title in (("sound", "Sound"), ("data_output", "Data output")):
-            if key in config:
-                lines.append(f"{title}: {'on' if config[key] else 'off'}")
-        if "thermal_model" in config:
-            model = config["thermal_model"]
-            lines.append(f"H{model['channel']}: Profile "
-                         f"{'On' if model['control_enabled'] else 'Off'}, "
-                         f"{model['control_min_c']:g}–{model['control_max_c']:g} °C, "
-                         f"ID {model['controller_tag']:08x}")
-        return "\n".join(lines)
+    def csave_controller(self) -> None:
+        self._submit("csave", lambda stream: link.save_active(stream))
+
+    def restore_controller(self) -> None:
+        self._submit("crestore", lambda stream: link.restore_saved(stream))
+
+    def select_controller(self) -> None:
+        program = self.editor.current_program()
+        if program is None:
+            slot = 0
+        elif not self._active_ready():
+            self._info("Нужен активный снимок",
+                       "Сначала прочитай набор из контроллера. "
+                       "Черновик и активный набор сейчас не сверены.")
+            if self.link is not None:
+                self._submit("sync", lambda stream: link.read_bundle(
+                    stream, caps=getattr(stream.worker, "caps", None)))
+            return
+        else:
+            slot = self._slot_for_program(program)
+            if slot is None:
+                self._error(
+                    "Программа ещё не в контроллере",
+                    "Эта программа или её ступени не совпадают с активным набором. "
+                    "Сначала примени набор, дождись синхронизации и повтори выбор.")
+                return
+        expected_hash = self._active_state().get("active_hash")
+        self._submit("select", lambda stream: link.select_program(
+            stream, slot, expected_hash=expected_hash))
+
+    def start_controller(self) -> None:
+        if self._start_pending:
+            return
+        if self.link is None:
+            self._info("Нет связи", "Сначала подключись к контроллеру.")
+            return
+        program = self.editor.current_program()
+        if program is None:
+            self._info("Выбери программу", "Выбери нужную программу в дереве слева.")
+            return
+        profile = self._link_profile()
+        if profile is None:
+            return
+        # Editing the tree after this click cannot change the queued run.
+        frozen = copy.deepcopy(profile)
+        name = program.name
+        self._start_pending = True
+        self._update_start_action()
+        token = self._submit("start", lambda stream: link.start_program(
+            stream, frozen, name, caps=getattr(stream.worker, "caps", None)))
+        if token is None:
+            self._start_pending = False
+            self._update_start_action()
+
+    def stop_controller(self) -> None:
+        self._submit("stop", lambda stream: link.stop_session(
+            stream, caps=getattr(stream.worker, "caps", None)), priority=True)
 
     # -------------------------------------------------------------- misc
 
@@ -630,19 +1132,26 @@ class MainWindow(QMainWindow):
         self._info(
             "О программе",
             "Запись телеметрии нагревательного стола по UART.\n\n"
-            "График H1/H2 строится в реальном времени, пунктир — план точек прогрева.\n"
+            "Слева дерево печи и редактор программ, справа график H1/H2 и история целей.\n"
+            "Набор читается и загружается через CONTROL_INTERFACE v3: Apply в RAM, "
+            "CCOMMIT во flash, CSAVE, CRESTORE, SELECT.\n"
+            "Подключение обновляет только снимок устройства; редактор и TOML не меняются. "
+            "Для замены черновика есть отдельное действие в меню «Печь».\n"
+            "Кнопка «Стоп» выключает выходы, но не снимает аварию; ACK и STATUS проверяются "
+            "отдельно. «Запустить выбранную» проверяет набор, при необходимости загружает его "
+            "в RAM, выбирает программу и отправляет Arm/Start. Закрытие GUI не останавливает "
+            "автономный нагрев; сохранение во flash остаётся отдельным действием.\n"
             "Потолочная температура ограничивает только шкалу: защита от перегрева "
-            "выполняется прошивкой (300 °C, датчик, LCD).\n"
-            "Пуск и остановка нагрева — только кнопками панели контроллера.\n\n"
-            "Экспорт CSV совместим с --analyze и --fit-profile.",
+            "выполняется прошивкой (300 °C, датчик, LCD).\n\n"
+            "CSV остаётся 16-польным и совместим с --analyze и --fit-profile; "
+            "рядом пишутся журнал событий и снимок на каждый active_hash с обеими моделями.",
         )
 
     def closeEvent(self, event) -> None:
-        if self.worker is not None:
-            self.worker.request_stop()
-            self.worker.wait(2000)
-        if self.config_worker is not None:
-            self.config_worker.wait(6000)
+        self._recording = False
+        if self.link is not None:
+            self.link.request_stop()
+            self.link.wait(2000)
         self._close_recorder()
         if len(self.session) > max(self._exported_rows, self._saved_rows):
             answer = QMessageBox.question(

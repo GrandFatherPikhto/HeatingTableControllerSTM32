@@ -28,7 +28,7 @@ class ChannelEditor(QGroupBox):
         self.channel = channel
         self.enabled = QCheckBox("Разрешён в профиле")
         self.target = QSpinBox()
-        self.target.setRange(30, 250)
+        self.target.setRange(50, 250)
         self.target.setSuffix(" °C")
         self.minutes = QSpinBox()
         self.minutes.setRange(0, 999)

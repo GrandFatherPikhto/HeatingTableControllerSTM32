@@ -11,6 +11,7 @@ from datetime import datetime
 import math
 from pathlib import Path
 import re
+import uuid
 
 try:
     from .. import controller_link as link
@@ -28,7 +29,7 @@ SENSOR_MAX_C = 1023.75
 DEFAULT_NAME = "Новая печь"
 DEFAULT_ID = "oven-01"
 
-MANAGED_KEYS = {"version", "oven", "channels", "heating_points", "gui"}
+MANAGED_KEYS = {"version", "oven", "channels", "heating_points", "gui", "programs"}
 CHANNEL_FIELDS = link.POWER_FIELDS
 
 
@@ -85,6 +86,68 @@ class HeatingPoint:
 
 
 @dataclass
+class ProgramStep:
+    """One explicit step of a named program; no subroutines or inheritance."""
+
+    target_c: int = 80
+    hold_min: int = 0
+    max_power_pct: int = 100
+    ramp_cutoff_delta_c: int = 0
+    approach_power_pct: int = 20
+
+    def to_dict(self) -> dict:
+        return {key: getattr(self, key) for key in link.STEP_FIELDS}
+
+    @classmethod
+    def from_dict(cls, table) -> "ProgramStep":
+        if not isinstance(table, dict):
+            raise ValueError("ступень программы должна быть таблицей")
+        return cls(**link.normalize_step(table))
+
+
+@dataclass
+class Program:
+    """Named program; id is PC-only and never reaches STM32 or its CRC32."""
+
+    name: str = "Program"
+    channel: int = 1
+    pwm_period_s: int = 2
+    steps: list[ProgramStep] = field(default_factory=lambda: [ProgramStep()])
+    id: str | None = None
+    control: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        table = {"name": self.name, "channel": int(self.channel),
+                 "pwm_period_s": int(self.pwm_period_s),
+                 "steps": [step.to_dict() for step in self.steps]}
+        control = link.normalize_control(self.control)
+        if control != link.TUNING_DEFAULTS:
+            table["control"] = control
+        if self.id:
+            table = {"id": self.id, **table}
+        return table
+
+    @classmethod
+    def from_dict(cls, table) -> "Program":
+        if not isinstance(table, dict):
+            raise ValueError("программа должна быть таблицей")
+        normalized = link.normalize_programs([table])[0]
+        return cls(
+            name=normalized["name"],
+            channel=normalized["channel"],
+            pwm_period_s=normalized["pwm_period_s"],
+            steps=[ProgramStep.from_dict(step) for step in normalized["steps"]],
+            id=normalized.get("id") or str(uuid.uuid4()),
+            control=dict(normalized.get("control", {})),
+        )
+
+    def copy(self, name: str) -> "Program":
+        return Program(name=name, channel=self.channel, pwm_period_s=self.pwm_period_s,
+                       steps=[ProgramStep.from_dict(step.to_dict()) for step in self.steps],
+                       id=str(uuid.uuid4()), control=dict(self.control))
+
+
+@dataclass
 class ChannelConfig:
     channel: int
     enabled: bool = False
@@ -119,6 +182,8 @@ class OvenConfig:
     channels: list[ChannelConfig] = field(
         default_factory=lambda: [ChannelConfig(1), ChannelConfig(2)])
     points: list[HeatingPoint] = field(default_factory=list)
+    programs: list[Program] = field(default_factory=list)
+    _programs_present: bool = False
     port: str | None = None
     baud: int = DEFAULT_BAUD
     csv_output: str = DEFAULT_CSV_TEMPLATE
@@ -150,12 +215,15 @@ class OvenConfig:
             "oven": oven,
             "channels": [item.to_dict() for item in self.channels],
             "heating_points": [point.to_dict() for point in self.points],
+            "programs": [program.to_dict() for program in self.programs],
             "gui": {
                 "baud": int(self.baud),
                 "csv": self.csv_output,
                 **({"port": self.port} if self.port else {}),
             },
         })
+        if not self.programs and not self._programs_present:
+            profile.pop("programs")
         return profile
 
     def calibration_target_c(self) -> int:
@@ -166,16 +234,20 @@ class OvenConfig:
         """
         return int(max(item.target_c for item in self.channels))
 
-    def csv_values(self, moment: datetime | None = None) -> dict:
+    def csv_values(self, moment: datetime | None = None,
+                   target_c: int | None = None) -> dict:
         stamp = (moment or datetime.now()).strftime("%Y%m%d-%H%M%S")
         return {"oven": _slug(self.name), "id": _slug(self.oven_id),
-                "target_c": str(self.calibration_target_c()), "timestamp": stamp}
+                "target_c": str(target_c if target_c is not None
+                                else self.calibration_target_c()),
+                "timestamp": stamp}
 
     def resolve_csv_path(self, *, unique: bool = False,
-                         moment: datetime | None = None) -> Path:
+                         moment: datetime | None = None,
+                         target_c: int | None = None) -> Path:
         """Expand {oven}, {id}, {timestamp}; relative paths start at the launch directory."""
         try:
-            text = self.csv_output.format(**self.csv_values(moment))
+            text = self.csv_output.format(**self.csv_values(moment, target_c))
         except (KeyError, IndexError, ValueError) as error:
             raise ValueError(f"gui.csv: недопустимый шаблон ({error})") from error
         path = Path(text).expanduser()
@@ -193,10 +265,15 @@ class OvenConfig:
         for key in ("sound", "data_output"):
             if key in self.extra:
                 profile[key] = self.extra[key]
+        if self.programs or self._programs_present:
+            profile["programs"] = link.wire_programs(
+                [program.to_dict() for program in self.programs])
         if "thermal_model" in self.extra:
             profile["thermal_model"] = self.extra["thermal_model"]
             if "calibration" in self.extra:
                 profile["calibration"] = self.extra["calibration"]
+        if "models" in self.extra:
+            profile["models"] = self.extra["models"]
         return profile
 
     def validate(self) -> None:
@@ -226,12 +303,55 @@ class OvenConfig:
             raise ValueError("нужны настройки обоих каналов: H1 и H2")
         for point in self.points:
             HeatingPoint.from_dict(point.to_dict())
+        link.normalize_programs([program.to_dict() for program in self.programs])
         # The same rules guard an eventual upload through the CLI.
         link.validate_profile(self.profile(), allow_incomplete=True)
 
     def set_points(self, points) -> None:
         self.points = [HeatingPoint.from_dict(point.to_dict()) if isinstance(point, HeatingPoint)
                        else HeatingPoint.from_dict(point) for point in points]
+
+    def model_range(self, channel: int) -> tuple[int, int]:
+        models = self.extra.get("models")
+        model = None
+        if isinstance(models, dict):
+            model = models.get(channel, models.get(str(channel)))
+        if not isinstance(model, dict):
+            model = self.extra.get("thermal_model")
+        if isinstance(model, dict) and model.get("channel") == channel:
+            low = model.get("control_min_c", link.LIMITS["target_c"][0])
+            high = model.get("control_max_c", link.LIMITS["target_c"][1])
+            return int(low), int(high)
+        return link.LIMITS["target_c"]
+
+    def apply_device_bundle(self, bundle: dict) -> None:
+        """Merge a device snapshot: names identify programs, ids and comments stay."""
+        for item in bundle.get("channels", []):
+            channel = self.channel(item["channel"])
+            for key in CHANNEL_FIELDS:
+                if key in item:
+                    setattr(channel, key, item[key])
+        for key in ("sound", "data_output", "selected_program"):
+            if key in bundle:
+                self.extra[key] = bundle[key]
+        existing = {program.name: program for program in self.programs}
+        programs = []
+        for wire in bundle.get("programs", []):
+            source = existing.get(wire["name"])
+            table = dict(wire)
+            table["id"] = source.id if source is not None else str(uuid.uuid4())
+            programs.append(Program.from_dict(table))
+        self.programs = programs
+        self._programs_present = True
+        models = bundle.get("models") or {}
+        if models:
+            self.extra["models"] = {
+                str(channel): dict(model) for channel, model in models.items()
+                if isinstance(model, dict)}
+        for channel in (1, 2):
+            if models.get(channel):
+                self.extra["thermal_model"] = models[channel]
+                break
 
     def save(self, path: Path | None = None, *, overwrite: bool = True) -> Path:
         target = Path(path) if path is not None else self.path
@@ -275,6 +395,11 @@ class OvenConfig:
                 channels.append(ChannelConfig(number))
         channels.sort(key=lambda item: item.channel)
         points = [HeatingPoint.from_dict(item) for item in profile.get("heating_points", [])]
+        raw_programs = profile.get("programs", [])
+        if not isinstance(raw_programs, list):
+            raise ValueError("programs должен быть списком таблиц")
+        programs = [Program.from_dict(item)
+                    for item in link.normalize_programs(raw_programs)]
         gui = profile.get("gui", {})
         if gui is None:
             gui = {}
@@ -288,6 +413,8 @@ class OvenConfig:
             notes=str(oven.get("notes", "")),
             channels=channels,
             points=points,
+            programs=programs,
+            _programs_present="programs" in profile,
             port=gui.get("port"),
             baud=int(gui.get("baud", DEFAULT_BAUD)),
             csv_output=str(gui.get("csv", DEFAULT_CSV_TEMPLATE)),
