@@ -166,6 +166,65 @@ class LinkWorkerTests(unittest.TestCase):
         self.assertEqual(bytes(second.pending), reply)
         self.assertEqual(bytes(worker._rx), b"")
 
+    def test_shutdown_finishes_requested_flash_writes_and_cancels_start(self):
+        fake = FakeSerial()
+        worker = LinkWorker("fake", 115200)
+        entered, release = threading.Event(), threading.Event()
+        done, cancelled, failed = [], [], []
+        worker.job_done.connect(lambda token, name, result: done.append(name))
+        worker.job_cancelled.connect(lambda token, name, text: cancelled.append(name))
+        worker.job_failed.connect(lambda token, name, text: failed.append((name, text)))
+
+        def save(stream):
+            entered.set()
+            if not release.wait(2):
+                raise RuntimeError("test did not release save")
+            return link.exchange(stream, "CCOMMIT", [123, 456])
+
+        with patch("serial.Serial", return_value=fake):
+            worker.submit("save", save)
+            worker.submit("start", lambda stream: self.fail("START ran during shutdown"))
+            worker.submit("status", lambda stream: link.status(stream))
+            worker.submit("csave", lambda stream: link.exchange(stream, "CSAVE", [1, 456]))
+            worker.start()
+            try:
+                self.assertTrue(self.wait_until(entered.is_set))
+                worker.request_stop(finish_saves=True)
+                with self.assertRaises(RuntimeError):
+                    worker.submit("start", lambda stream: None)
+                self.assertFalse(JobStream(worker).interrupted)
+                release.set()
+                self.assertTrue(self.wait_until(lambda: not worker.isRunning() and len(done) == 2))
+                self.assertEqual(done, ["save", "csave"])
+                self.assertEqual(set(cancelled), {"start", "status"})
+                self.assertEqual(failed, [])
+                self.assertEqual(fake.requests, ["INFO", "CCOMMIT", "CSAVE"])
+                self.assertTrue(fake.closed)
+            finally:
+                release.set()
+                worker.request_stop()
+                worker.wait(2000)
+
+    def test_stop_event_cannot_be_cleared_by_job_transition(self):
+        worker = LinkWorker("unused", 115200)
+        worker.serial = FakeSerial()
+        worker.submit("start", lambda stream: self.fail("start after shutdown"))
+        worker.request_stop()
+        worker.interrupted = False  # Simulate an already-running job finishing.
+        self.assertIsNone(worker._next_job())
+        self.assertTrue(JobStream(worker).interrupted)
+        with self.assertRaises(RuntimeError):
+            JobStream(worker).write(b"HT1 START 1 2 3 0 0\r\n")
+        self.assertEqual(worker.serial.requests, [])
+
+    def test_job_exchange_does_not_use_uncancellable_serial_flush(self):
+        worker = LinkWorker("unused", 115200)
+        worker.serial = FakeSerial()
+        with patch.object(worker.serial, "flush", side_effect=AssertionError("tcdrain would block")):
+            result = link.status(JobStream(worker), timeout=.5)
+        self.assertEqual(result["running"], 0)
+        self.assertEqual(worker.serial.requests, ["STATUS"])
+
     def test_reconnect_discards_queued_mutating_jobs(self):
         first, second = LostPortSerial(), FakeSerial()
         connected = []

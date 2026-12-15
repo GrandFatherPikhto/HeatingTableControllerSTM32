@@ -1,0 +1,93 @@
+# Профиль печи. Неизвестные параметры оставляй незаполненными.
+version = 1
+sound = true
+data_output = true
+
+[[channels]]
+channel = 1
+enabled = true
+minutes = 0
+target_c = 80
+lead_s = 0
+pwm_period_s = 2
+
+[[channels]]
+channel = 2
+enabled = false
+minutes = 0
+target_c = 100
+lead_s = 0
+pwm_period_s = 2
+
+[thermal_model]
+kind = "heater_disk_convection_radiation_v1"
+channel = 1
+control_enabled = true
+control_min_c = 50.0
+control_max_c = 250.0
+disk_capacity_j_k = 402.3
+input_power_w = 1000.0
+reference_ambient_c = 27.0
+independent_validation_passed = false
+
+[thermal_model.parameters]
+heater_capacity_j_k = 379.737
+contact_w_k = 1.162525
+heater_loss_w_k = 0.312127
+disk_convection_w_k = 0.01
+disk_radiation_w_k4 = 2.869865e-09
+
+[[programs]]
+name = "Photores80"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 80
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 40
+approach_power_pct = 10
+
+[[programs]]
+name = "Heat100"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 100
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 0
+approach_power_pct = 20
+
+[[programs]]
+name = "Sold240"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 240
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 0
+approach_power_pct = 20
+
+[[programs]]
+name = "Metall160"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 60
+hold_min = 15
+max_power_pct = 100
+ramp_cutoff_delta_c = 20
+approach_power_pct = 20
+
+[[programs.steps]]
+target_c = 160
+hold_min = 15
+max_power_pct = 100
+ramp_cutoff_delta_c = 20
+approach_power_pct = 20

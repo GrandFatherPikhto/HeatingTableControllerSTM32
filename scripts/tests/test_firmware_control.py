@@ -64,7 +64,7 @@ class FirmwareControlTests(unittest.TestCase):
     def setUp(self):
         self.bridge = Bridge(self.binary)
         self.addCleanup(self.bridge.close)
-        self.profile = load_profile(Path(__file__).resolve().parents[1]/'profiles/aluminium-disk-447g-programs.toml')
+        self.profile = load_profile(Path(__file__).resolve().parent/'fixtures/programs-v3.toml')
         self.caps = link.info(self.bridge)
     def test_bundle_crc_readback_start_stop_and_restore(self):
         b = self.bridge

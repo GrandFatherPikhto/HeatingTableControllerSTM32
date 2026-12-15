@@ -640,7 +640,7 @@ csv = "logs/model-test-{target_c}-{timestamp}.csv"
 # Metall160 — пример ступеней по заданию владельца, не подтверждённый техпроцесс.
 
 [[programs]]
-name = "Photores80"
+name = "Photo_80"
 channel = 1
 pwm_period_s = 2
 id = "e50f0c99-6275-4412-9e80-1c231ba34f17"
@@ -653,8 +653,15 @@ ramp_cutoff_delta_c = 40
 approach_power_pct = 10
 
 
+
+
+
+
+
+
+
 [[programs]]
-name = "Heat100"
+name = "Heat_100"
 channel = 1
 pwm_period_s = 2
 id = "71f094a7-ce9c-4e2a-8681-eaf9c1f83e18"
@@ -670,8 +677,15 @@ approach_power_pct = 20
 
 
 
+
+
+
+
+
+
+
 [[programs]]
-name = "Sold240"
+name = "Sold_240"
 channel = 1
 pwm_period_s = 2
 id = "ada61f39-c6dd-4750-973d-77a0e4079ad3"
@@ -680,15 +694,22 @@ id = "ada61f39-c6dd-4750-973d-77a0e4079ad3"
 target_c = 240
 hold_min = 0 # 0 = бесконечно; только последняя ступень.
 max_power_pct = 100
-ramp_cutoff_delta_c = 0
-approach_power_pct = 20
+ramp_cutoff_delta_c = 10
+approach_power_pct = 40
+
+
+
+
+
+
+
 
 
 
 
 
 [[programs]]
-name = "Metall160"
+name = "Metall_160"
 channel = 1
 pwm_period_s = 2
 id = "4b5d243b-d194-442a-bfc6-966fa7a06635"
@@ -704,6 +725,13 @@ approach_power_pct = 20
 
 
 
+
+
+
+
+
+
+
 [[programs.steps]]
 target_c = 160
 hold_min = 15 # Минуты внутри полосы ±2 C; разгон не входит.
@@ -711,3 +739,66 @@ max_power_pct = 100
 ramp_cutoff_delta_c = 20
 approach_power_pct = 20
 
+
+
+
+
+
+
+
+[[programs]]
+id = "a9d4dc75-de88-489b-ac27-b68be472b4b7"
+name = "Sold_180"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 180
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 10
+approach_power_pct = 30
+
+
+
+
+
+
+[[programs]]
+id = "1e320850-f6ad-4488-b056-2f08842022a3"
+name = "Sold_200"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 200
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 20
+approach_power_pct = 20
+
+[[programs]]
+id = "dfa069bf-fb43-4b05-bfac-d4811c650ac8"
+name = "Sold_190"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 190
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 10
+approach_power_pct = 20
+
+[[programs]]
+id = "4e315abb-21f3-46d7-a8ab-31a91128674d"
+name = "Sold_175"
+channel = 1
+pwm_period_s = 2
+
+[[programs.steps]]
+target_c = 175
+hold_min = 0
+max_power_pct = 100
+ramp_cutoff_delta_c = 10
+approach_power_pct = 20

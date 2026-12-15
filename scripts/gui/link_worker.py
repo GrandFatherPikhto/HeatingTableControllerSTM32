@@ -29,10 +29,11 @@ READ_TIMEOUT_S = 0.2
 RECONNECT_DELAY_S = 1.0
 QUEUE_LIMIT = 64
 HANDSHAKE_TIMEOUT_S = 2.0
+FINISH_ON_CLOSE = frozenset({"save", "csave", "stop"})
 
 
 class LinkInterrupted(RuntimeError):
-    """STOP has priority: the running job ends and the STOP job runs next."""
+    """The current request was interrupted by STOP or transport shutdown."""
 
 
 class JobStream:
@@ -48,20 +49,29 @@ class JobStream:
 
     @property
     def interrupted(self) -> bool:
-        return self.worker.interrupted
+        return self.worker.interrupted or self.worker._stop.is_set()
 
     def write(self, data) -> int:
-        if self.worker.interrupted:
+        if self.interrupted:
             raise LinkInterrupted("прервано командой STOP")
-        return self.worker.serial.write(data)
+        count = self.worker.serial.write(data)
+        if self.interrupted:
+            raise LinkInterrupted("соединение закрывается")
+        if count != len(data):
+            raise OSError("неполная запись команды в USART")
+        return count
 
     def flush(self) -> None:
-        self.worker.serial.flush()
+        # pyserial.write already submits the whole frame with write_timeout.
+        # tcdrain() in Serial.flush has no timeout/cancellation on POSIX and can
+        # block forever on a broken USB device. The HT1 ACK proves delivery.
+        if self.interrupted:
+            raise LinkInterrupted("соединение закрывается")
 
     def read(self, size: int) -> bytes:
         deadline = time.monotonic() + READ_TIMEOUT_S
         while time.monotonic() < deadline:
-            if self.worker.interrupted:
+            if self.interrupted:
                 raise LinkInterrupted("прервано командой STOP")
             if self.pending:
                 chunk = bytes(self.pending[:size])
@@ -81,6 +91,7 @@ class LinkWorker(QThread):
     job_done = pyqtSignal(int, str, object)
     job_failed = pyqtSignal(int, str, str)
     job_unknown = pyqtSignal(int, str, str)
+    job_cancelled = pyqtSignal(int, str, str)
 
     def __init__(self, port: str, baud: int, parent=None):
         super().__init__(parent)
@@ -90,6 +101,7 @@ class LinkWorker(QThread):
         self.caps: dict = {}
         self.interrupted = False
         self._stop = threading.Event()
+        self._drain = threading.Event()
         self._lock = threading.Lock()
         self._jobs: deque = deque()
         self._token = 0
@@ -113,6 +125,8 @@ class LinkWorker(QThread):
         """Queue one job; ``function(stream)`` runs in this thread."""
         cancelled = []
         with self._lock:
+            if self._stop.is_set() or self._drain.is_set():
+                raise RuntimeError("соединение закрывается")
             stopping = priority and name == "stop"
             if len(self._jobs) >= QUEUE_LIMIT and not stopping:
                 raise RuntimeError("очередь команд переполнена")
@@ -134,15 +148,38 @@ class LinkWorker(QThread):
             self.job_failed.emit(old_token, old_name, "отменено командой STOP")
         return token
 
-    def request_stop(self) -> None:
-        self._stop.set()
-        self.interrupted = True
+    def request_stop(self, *, finish_saves: bool = False) -> None:
+        """Close transport; application exit first finishes requested flash writes.
+
+        No new work/reconnect is allowed. Pending START and background reads are
+        cancelled; an explicitly requested STOP still runs before disconnect.
+        """
+        cancelled = []
+        with self._lock:
+            if finish_saves and not self._stop.is_set():
+                self._drain.set()
+                keep = deque()
+                for job in self._jobs:
+                    (keep if job[1] in FINISH_ON_CLOSE else cancelled).append(job)
+                self._jobs = keep
+                if self._running_job is not None:
+                    if self._running_job[1] not in FINISH_ON_CLOSE:
+                        self.interrupted = True
+                elif not self._jobs:
+                    self._stop.set()
+                    self.interrupted = True
+            else:
+                self._stop.set()
+                self.interrupted = True
+        for token, name, _function, _generation in cancelled:
+            self.job_cancelled.emit(token, name, "задание отменено при закрытии соединения")
         stream = self.serial
-        if stream is not None:
-            try:
-                stream.cancel_read()
-            except (AttributeError, OSError):
-                pass
+        if stream is not None and self.interrupted:
+            for method in ("cancel_read", "cancel_write"):
+                try:
+                    getattr(stream, method)()
+                except (AttributeError, OSError):
+                    pass
 
     # ------------------------------------------------------------ internals
 
@@ -178,8 +215,12 @@ class LinkWorker(QThread):
     def _next_job(self):
         while True:
             with self._lock:
+                if self._stop.is_set():
+                    return None
                 if not self._jobs:
                     self._running_job = None
+                    if self._drain.is_set():
+                        self._stop.set()
                     return None
                 job = self._jobs.popleft()
                 if job[3] == self._generation and self.serial is not None:
@@ -192,7 +233,9 @@ class LinkWorker(QThread):
     def _finish_job(self) -> None:
         with self._lock:
             self._running_job = None
-            self.interrupted = False
+            if self._drain.is_set() and not self._jobs:
+                self._stop.set()
+            self.interrupted = self._stop.is_set()
 
     def _invalidate_connection(self, reason: str) -> None:
         """No command from the old connection may run after reconnect."""
@@ -203,6 +246,8 @@ class LinkWorker(QThread):
             self._running_job = None
             self._rx.clear()
             self.caps = {}
+            if self._drain.is_set():
+                self._stop.set()
         for token, name, _function, _generation in jobs:
             self.job_failed.emit(token, name, f"{reason}; отложенное задание отменено")
 
@@ -212,13 +257,19 @@ class LinkWorker(QThread):
         try:
             result = function(stream)
         except LinkInterrupted:
-            self.job_failed.emit(token, name, "прервано командой STOP")
+            if self._stop.is_set() or self._drain.is_set():
+                self.job_cancelled.emit(token, name, "выполнение прервано; результат не подтверждён")
+            else:
+                self.job_failed.emit(token, name, "прервано командой STOP")
         except link.LinkResultUnknown as error:
             self.job_unknown.emit(token, name, str(error))
         except (RuntimeError, ValueError, TypeError, TimeoutError) as error:
             self.job_failed.emit(token, name, str(error))
         except OSError as error:
-            self.job_failed.emit(token, name, str(error))
+            if self._stop.is_set():
+                self.job_cancelled.emit(token, name, "выполнение прервано; результат не подтверждён")
+            else:
+                self.job_failed.emit(token, name, str(error))
             raise
         else:
             self.job_done.emit(token, name, result)
@@ -286,4 +337,4 @@ class LinkWorker(QThread):
             self._jobs.clear()
             self._running_job = None
         for token, name, _function, _generation in jobs:
-            self.job_failed.emit(token, name, "соединение закрыто")
+            self.job_cancelled.emit(token, name, "задание отменено при закрытии соединения")

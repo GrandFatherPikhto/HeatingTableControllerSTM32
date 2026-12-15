@@ -21,7 +21,7 @@ except ImportError:
 
 
 def example():
-    return load_profile(Path(__file__).resolve().parents[1] / 'profiles/aluminium-disk-447g-programs.toml')
+    return load_profile(Path(__file__).resolve().parent / 'fixtures/programs-v3.toml')
 
 
 class StartClientTests(unittest.TestCase):
@@ -116,7 +116,7 @@ class StartGuiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_queued_start_uses_frozen_profile_and_refuses_double_click(self):
-        config = OvenConfig.load(Path(__file__).resolve().parents[1] / 'profiles/aluminium-disk-447g-programs.toml')
+        config = OvenConfig.load(Path(__file__).resolve().parent / 'fixtures/programs-v3.toml')
         config.path = None
         window = MainWindow(config)
         window.link = object()

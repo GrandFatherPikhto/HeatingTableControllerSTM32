@@ -15,7 +15,7 @@ from gui.model_editor import ModelEditor
 from profile_io import load_profile
 
 
-PROFILE = Path(__file__).resolve().parents[1] / "profiles/aluminium-disk-447g-programs.toml"
+PROFILE = Path(__file__).resolve().parent / "fixtures/programs-v3.toml"
 
 
 class TuningTests(unittest.TestCase):

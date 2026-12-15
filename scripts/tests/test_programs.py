@@ -45,7 +45,7 @@ class ProgramTests(unittest.TestCase):
     def test_program_capability_precedes_settings_writes(self):
         with patch.object(link, "exchange", side_effect=TimeoutError("no programs")) as exchange:
             with self.assertRaises(TimeoutError):
-                link.upload_profile(None, load_profile(Path(__file__).resolve().parents[1] / "profiles/aluminium-disk-447g-programs.toml"))
+                link.upload_profile(None, load_profile(Path(__file__).resolve().parent / "fixtures/programs-v3.toml"))
             self.assertEqual(exchange.call_args.args[1], "INFO")
             self.assertEqual(exchange.call_count, 1)
 
@@ -129,7 +129,7 @@ hold_min = 15
             self.assertEqual(reloaded.programs[0].steps[0].hold_min, 20)
 
     def test_ready_library_uses_existing_model_without_claiming_validation(self):
-        profile = load_profile(Path(__file__).resolve().parents[1] / "profiles/aluminium-disk-447g-programs.toml")
+        profile = load_profile(Path(__file__).resolve().parent / "fixtures/programs-v3.toml")
         link.validate_profile(profile)
         self.assertEqual([p["name"] for p in profile["programs"]],
                          ["Photores80", "Heat100", "Sold240", "Metall160"])

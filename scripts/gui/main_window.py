@@ -58,6 +58,13 @@ class MainWindow(QMainWindow):
         self._device_ready = False
         self._draft_dirty = False
         self._start_pending = False
+        self._closing = False
+        self._close_ready = False
+        self._disconnecting = False
+        self._save_tokens: set[int] = set()
+        self._flash_problem: str | None = None
+        self._close_save_errors: list[str] = []
+        self._close_discarded_rows = 0
         self._drawn_revision = -1
         self._exported_rows = 0
         self._saved_rows = 0
@@ -161,8 +168,10 @@ class MainWindow(QMainWindow):
         self.apply_action.setToolTip("CBEGIN…CAPPLY: без записи flash и без запуска нагрева.")
         self.apply_action.triggered.connect(self.apply_controller)
 
-        self.write_action = QAction("Сохранить во flash", self)
-        self.write_action.setToolTip("CBEGIN…CCOMMIT: нагрев должен быть остановлен.")
+        self.write_action = QAction("Сохранить все профили во flash", self)
+        self.write_action.setToolTip(
+            "Записать весь набор редактора: все программы и ступени, обе модели и общие настройки. "
+            "Нагрев должен быть остановлен; сохранение не запускает печь.")
         self.write_action.triggered.connect(self.write_controller)
 
         self.csave_action = QAction("Сохранить активное (CSAVE)", self)
@@ -245,13 +254,19 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.settings_action)
         toolbar.addSeparator()
         toolbar.addAction(self.apply_action)
-        toolbar.addAction(self.write_action)
         toolbar.addAction(self.select_action)
         toolbar.addSeparator()
         toolbar.addAction(self.follow_action)
         toolbar.addAction(self.auto_y_action)
         toolbar.addAction(self.reset_view_action)
         self.addToolBar(toolbar)
+        # A separate row keeps the full-library write button visible instead of
+        # hiding it in the overflow menu on narrower screens.
+        self.addToolBarBreak()
+        self.flash_toolbar = QToolBar("Сохранение профилей", self)
+        self.flash_toolbar.setMovable(False)
+        self.flash_toolbar.addAction(self.write_action)
+        self.addToolBar(self.flash_toolbar)
 
     def _build_status(self) -> None:
         self.status_mode = QLabel("Остановлено")
@@ -259,10 +274,13 @@ class MainWindow(QMainWindow):
         self.status_file = QLabel("Файл: —")
         self.status_count = QLabel("Отсчётов: 0")
         self.status_program = QLabel("Программа: —")
+        self.status_write = QLabel("Flash: —")
+        self.status_write.setMargin(4)
         self.status_h1 = QLabel("H1: —")
         self.status_h2 = QLabel("H2: —")
         bar = self.statusBar()
         bar.addWidget(self.status_mode, 1)
+        bar.addPermanentWidget(self.status_write)
         bar.addPermanentWidget(self.status_port)
         bar.addPermanentWidget(self.status_file)
         bar.addPermanentWidget(self.status_count)
@@ -536,6 +554,8 @@ class MainWindow(QMainWindow):
         return path
 
     def start_capture(self) -> None:
+        if self._closing or self._disconnecting:
+            return
         try:
             self.config.validate()
         except ValueError as error:
@@ -554,6 +574,7 @@ class MainWindow(QMainWindow):
         self._active_bundle = None
         self._snapshot_paths.clear()
         self._recording = True
+        self._disconnecting = False
         link_worker = LinkWorker(port, self.config.baud, self)
         link_worker.sample.connect(self._on_sample)
         link_worker.skipped.connect(self._on_skipped)
@@ -562,6 +583,7 @@ class MainWindow(QMainWindow):
         link_worker.job_done.connect(self._on_job_done)
         link_worker.job_failed.connect(self._on_job_failed)
         link_worker.job_unknown.connect(self._on_job_unknown)
+        link_worker.job_cancelled.connect(self._on_job_cancelled)
         link_worker.finished.connect(self._on_capture_finished)
         self.link = link_worker
         self.capture_action.setText("Отключиться")
@@ -572,8 +594,9 @@ class MainWindow(QMainWindow):
         link_worker.start()
 
     def stop_capture(self) -> None:
-        if self.link is None:
+        if self.link is None or self._closing:
             return
+        self._disconnecting = True
         self._recording = False
         self.capture_action.setEnabled(False)
         self.status_mode.setText("Отключение…")
@@ -617,6 +640,8 @@ class MainWindow(QMainWindow):
         self.session.skipped = count
 
     def _link_connected(self) -> None:
+        if self._closing or self._disconnecting:
+            return
         self.status_mode.setText("Связь установлена; читаю состояние контроллера…")
         self._device_ready = False
         self._update_start_action()
@@ -644,16 +669,66 @@ class MainWindow(QMainWindow):
                        self.select_action, self.stop_action):
             action.setEnabled(False)
 
-    def _submit(self, name: str, function, *, priority: bool = False) -> None:
+    def _submit(self, name: str, function, *, priority: bool = False) -> int | None:
+        if self._closing or self._disconnecting:
+            return None
         if self.link is None:
             self._info("Нет связи", "Сначала подключись к контроллеру.")
             return
         try:
-            return self.link.submit(name, function, priority=priority)
+            token = self.link.submit(name, function, priority=priority)
+            if name in ("save", "csave"):
+                if not self._save_tokens:
+                    self._flash_problem = None
+                self._save_tokens.add(token)
+                self._set_flash_badge("Запись профилей…", "busy",
+                                      "Ожидается запись и проверка чтением обратно.")
+                self._update_write_actions()
+            return token
         except RuntimeError as error:
             self._error("Очередь команд", str(error))
 
+    def _set_flash_badge(self, text: str, state: str, detail: str = "") -> None:
+        colors = {"busy": ("#fff3cd", "#664d03"), "done": ("#d1e7dd", "#0f5132"),
+                  "error": ("#f8d7da", "#842029")}
+        background, foreground = colors[state]
+        self.status_write.setText(text)
+        self.status_write.setStyleSheet(
+            f"background: {background}; color: {foreground}; border-radius: 3px;")
+        self.status_write.setToolTip(detail)
+
+    def _finish_flash_job(self, token: int, name: str, *, problem: str | None = None,
+                          detail: str = "") -> None:
+        if name not in ("save", "csave"):
+            return
+        self._save_tokens.discard(token)
+        if problem:
+            self._flash_problem = problem
+            if self._closing:
+                self._close_save_errors.append(detail or problem)
+        if self._save_tokens:
+            self._set_flash_badge("Запись профилей…", "busy", detail)
+        elif self._flash_problem:
+            self._set_flash_badge(self._flash_problem, "error", detail)
+        else:
+            self._set_flash_badge("Запись окончена", "done",
+                                  "Сохранение во flash подтверждено контроллером и проверено чтением.")
+        self._update_write_actions()
+
+    def _update_write_actions(self) -> None:
+        enabled = (self.link is not None and self._device_ready and not self._closing
+                   and not self._disconnecting and not self._save_tokens)
+        self.write_action.setEnabled(bool(enabled))
+        self.csave_action.setEnabled(bool(enabled))
+
     def _on_job_done(self, token: int, name: str, result) -> None:
+        self._finish_flash_job(token, name)
+        if self._closing:
+            if name in ("save", "csave"):
+                self.device_state = result.get("state", {}) if name == "save" else result
+                self._log_event(name, hash=result.get("hash"), state=self.device_state,
+                                ack=result.get("ack", True), reconciled=result.get("reconciled", False))
+            return
         if name == "start":
             self._start_pending = False
             self.device_caps = result.get("caps", {})
@@ -767,6 +842,10 @@ class MainWindow(QMainWindow):
         self._update_start_action()
 
     def _on_job_failed(self, token: int, name: str, text: str) -> None:
+        self._finish_flash_job(token, name, problem="Ошибка записи", detail=text)
+        if self._closing or self._disconnecting:
+            self._log_event("job_failed", name=name, error=text)
+            return
         if name == "start":
             self._start_pending = False
             self._update_start_action()
@@ -792,7 +871,10 @@ class MainWindow(QMainWindow):
         self._error("Команда не выполнена", text)
 
     def _on_job_unknown(self, token: int, name: str, text: str) -> None:
+        self._finish_flash_job(token, name, problem="Запись не подтверждена", detail=text)
         self._log_event("job_unknown", name=name, error=text)
+        if self._closing or self._disconnecting:
+            return
         self.status_mode.setText(text)
         if name == "start":
             self._start_pending = False
@@ -812,6 +894,15 @@ class MainWindow(QMainWindow):
                 stream, caps=getattr(stream.worker, "caps", None)))
             return
         self._error("Результат команды неизвестен", text)
+
+    def _on_job_cancelled(self, token: int, name: str, text: str) -> None:
+        self._log_event("job_cancelled", name=name, reason=text)
+        self._finish_flash_job(token, name, problem="Запись не подтверждена", detail=text)
+        if name == "start":
+            self._start_pending = False
+            self._update_start_action()
+        if not self._closing:
+            self.statusBar().showMessage(text, 8000)
 
     def _update_program_status(self) -> None:
         self.editor.set_capacity(self.device_caps)
@@ -845,7 +936,7 @@ class MainWindow(QMainWindow):
                 f"dirty {state.get('dirty')}, RAM {state.get('ram')}")
 
     def _poll_device(self) -> None:
-        if self.link is None or not self._device_ready or not self.link.idle:
+        if self._closing or self._disconnecting or self.link is None or not self._device_ready or not self.link.idle:
             return
         channel = 1
         program = self.editor.current_program()
@@ -877,12 +968,26 @@ class MainWindow(QMainWindow):
         accepted = self.link.accepted if self.link is not None else 0
         self._close_recorder()
         self.link = None
+        self._disconnecting = False
+        self._device_ready = False
+        self._start_pending = False
         self._recording = False
         self.capture_action.setText("Подключиться")
         self.capture_action.setEnabled(True)
         self.status_mode.setText("Отключено" if not accepted
                                  else "Отключено — CSV на диске, экспорт сделает копию")
         self.refresh()
+        self._update_start_action()
+        if self._closing:
+            if self._close_save_errors:
+                detail = "\n".join(dict.fromkeys(self._close_save_errors))
+                self._cancel_close()
+                self._error("Сохранение во flash не подтверждено",
+                            f"{detail}\n\nОкно оставлено открытым. Переподключись и прочитай набор "
+                            "из контроллера перед повторной записью.")
+            else:
+                self._close_ready = True
+                QTimer.singleShot(0, self.close)
 
     # ----------------------------------------------------------- settings
 
@@ -992,8 +1097,10 @@ class MainWindow(QMainWindow):
         state = self.device_status
         self.start_action.setEnabled(
             self.link is not None and self._device_ready and not self._start_pending
+            and not self._closing and not self._disconnecting
             and self.editor.current_program() is not None
             and not state.get("running") and not state.get("fault") and state.get("lcd_ok", 1))
+        self._update_write_actions()
 
     def _link_profile(self) -> dict | None:
         profile = self.config.upload_profile()
@@ -1059,6 +1166,7 @@ class MainWindow(QMainWindow):
     def write_controller(self) -> None:
         profile = self._link_profile()
         if profile is not None:
+            profile = copy.deepcopy(profile)
             self._submit("save", lambda stream: link.upload_bundle(
                 stream, profile, mode="save", caps=getattr(stream.worker, "caps", None)))
 
@@ -1123,10 +1231,12 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------------- misc
 
     def _error(self, title: str, text: str) -> None:
-        QMessageBox.critical(self, title, text)
+        if not self._closing or self._close_ready:
+            QMessageBox.critical(self, title, text)
 
     def _info(self, title: str, text: str) -> None:
-        QMessageBox.information(self, title, text)
+        if not self._closing:
+            QMessageBox.information(self, title, text)
 
     def show_about(self) -> None:
         self._info(
@@ -1148,12 +1258,10 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event) -> None:
-        self._recording = False
-        if self.link is not None:
-            self.link.request_stop()
-            self.link.wait(2000)
-        self._close_recorder()
-        if len(self.session) > max(self._exported_rows, self._saved_rows):
+        if self._closing and not self._close_ready:
+            event.ignore()
+            return
+        if len(self.session) > max(self._exported_rows, self._saved_rows, self._close_discarded_rows):
             answer = QMessageBox.question(
                 self, "Несохранённые данные",
                 "В записи есть отсчёты, не экспортированные в CSV. Сохранить их?",
@@ -1162,11 +1270,55 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes,
             )
             if answer == QMessageBox.StandardButton.Cancel:
+                if self._closing:
+                    self._cancel_close()
                 event.ignore()
                 return
             if answer == QMessageBox.StandardButton.Yes:
                 self.export_csv()
                 if len(self.session) > self._exported_rows:
+                    if self._closing:
+                        self._cancel_close()
                     event.ignore()
                     return
-        event.accept()
+            else:
+                # This close event is retried after QThread.finished; do not ask
+                # twice about the same data already discarded explicitly.
+                self._close_discarded_rows = len(self.session)
+        if self._close_ready or self.link is None:
+            self._closing = True
+            self.timer.stop()
+            self.poll_timer.stop()
+            self._recording = False
+            self._close_recorder()
+            event.accept()
+            return
+        self._closing = True
+        self._close_save_errors.clear()
+        self.timer.stop()
+        self.poll_timer.stop()
+        self.editor.setEnabled(False)
+        self.menuBar().setEnabled(False)
+        for toolbar in self.findChildren(QToolBar):
+            toolbar.setEnabled(False)
+        self.status_mode.setText("Завершение работы…")
+        self.statusBar().showMessage("Завершаю запись во flash и закрываю USART…" if self._save_tokens
+                                     else "Закрываю USART…")
+        self._update_start_action()
+        worker = self.link
+        worker.request_stop(finish_saves=True)
+        event.ignore()
+        if not worker.isRunning():
+            self._on_capture_finished()
+
+    def _cancel_close(self) -> None:
+        self._closing = False
+        self._close_ready = False
+        self._close_discarded_rows = 0
+        self.editor.setEnabled(True)
+        self.menuBar().setEnabled(True)
+        for toolbar in self.findChildren(QToolBar):
+            toolbar.setEnabled(True)
+        self.timer.start()
+        self.poll_timer.start()
+        self._update_start_action()
