@@ -27,6 +27,32 @@ An inexpensive single-burner electric hot plate rated at 1 kW can be used as the
 - Settings, thermal models, and the program library can be stored in flash. A stored program can be selected and started directly from the controller.
 - Heater shutdown on sensor errors, overtemperature, or display communication failure. UART telemetry and remote control use the HT1 protocol.
 
+### Thermal profiling and control of thermal inertia
+
+A hot plate and a thick aluminium heat spreader store a substantial amount of energy. Heat continues to flow from the heater into the plate after power is switched off. Applying full power until the measured temperature reaches the setpoint can therefore cause significant overshoot.
+
+The controller supports two ways to compensate for this:
+
+- In manual mode with `Profile Off`, the `Lead` parameter anticipates heating cutoff using the measured temperature rise rate.
+- With `Profile On`, the controller uses a physical model of the heater and aluminium plate. It estimates stored heat, thermal contact and heat losses, predicts the temperature peak after cutoff, and adjusts the requested power accordingly.
+
+Each temperature stage in a heating program has its own ramp and approach parameters:
+
+1. **Ramp power** sets the maximum permitted power during the initial warm-up, up to 100%.
+2. **Ramp cutoff delta** specifies how far below the target the regulator switches to the approach phase. A zero delta disables the separate threshold. The predicted thermal overshoot can cause a power reduction or complete cutoff even earlier.
+3. **Approach power** limits the power near the setpoint. The controller uses low-frequency time-proportional PWM to adjust average power as it approaches and maintains the target. The PWM window is 1–10 seconds (2 seconds by default), with 250 ms power packets.
+4. **Hold time** starts accumulating once the measured temperature is within ±2 °C of the target and pauses outside that band. The final stage can hold indefinitely.
+
+For example, the included `Photo_80` program for the calibrated aluminium-disk heater allows up to 100% power during warm-up to 40 °C, limits approach power to 10% from that point, and maintains 80 °C with a 2-second PWM window. These are equipment-specific maximum power settings. The model can reduce the actual power below them whenever the predicted temperature peak requires it.
+
+### Profiles and heating programs
+
+The GUI supports multiple TOML configuration files for different heaters, plate geometries and applications. Each configuration contains the settings and physical models for H1 and H2 and can include a library of named heating programs. A program operates on one selected channel and can contain multiple temperature stages.
+
+For example, the included `Metall_160` program holds 60 °C for 15 minutes and then 160 °C for 15 minutes. Separate programs can be defined for drying, soldering, metallization or test heating, with different targets, times and power limits. The controller stores the active library, both thermal models and settings within a shared 1024-byte configuration budget.
+
+A complete library can be uploaded from the GUI, stored in flash and selected from the controller menu for subsequent standalone operation.
+
 ### Python GUI
 
 The PyQt6/pyqtgraph desktop application communicates with the controller over USART1 using a 3.3 V USB–UART adapter (115200 baud, 8N1).
@@ -36,7 +62,7 @@ The PyQt6/pyqtgraph desktop application communicates with the controller over US
 - Start or stop heating programs remotely, monitor actual temperatures, target temperatures, heater output states, and controller errors.
 - Plot live temperature curves, record CSV telemetry and event logs, and use the Python calibration/model-analysis tools.
 
-### Quick start
+### Build and upload the firmware
 
 Build and upload the firmware from the repository root using PlatformIO and a CMSIS-DAP debugger connected to J5. Disconnect mains power to the power board during flashing and initial testing.
 
@@ -45,7 +71,9 @@ pio run -d firmware
 pio run -d firmware -t upload
 ```
 
-Install and launch the Python application from the repository root (Python 3.10+).
+### Install and start the GUI
+
+Install and launch the Python application from the repository root using Python 3.10 or later. The dependencies are specified in `scripts/pyproject.toml`. The `gui` extra installs PyQt6 and pyqtgraph, while `model` installs the numerical and plotting tools for thermal calibration. The virtual environment is local to `scripts/.venv`, and the following commands run its interpreter directly.
 
 **Windows (PowerShell)**
 
@@ -65,16 +93,34 @@ python3 -m venv .venv
 .venv/bin/python -m gui
 ```
 
-Connect the USB–UART adapter to J3 (TX ↔ RX, RX ↔ TX, and GND). Open or create a TOML profile in the GUI, connect to the controller, then apply the configuration in RAM or save all profiles to flash. Select a program and start it from either the GUI or the controller menu.
+An optional profile file can be supplied at startup, for example in Windows:
+
+```powershell
+.\.venv\Scripts\python.exe -m gui --profile profiles/aluminium-disk-447g-programs.toml
+```
+
+In Linux/macOS, use `.venv/bin/python` with the same arguments. Without `--profile`, the GUI opens `profiles/oven.toml` if available or initializes a default configuration.
+
+### Upload a program or run a test from the GUI
+
+1. Connect the 3.3 V USB–UART adapter to J3 (controller TX → adapter RX, controller RX ← adapter TX, common GND). Set the port and baud rate to 115200 and connect to the controller.
+2. Open an existing TOML configuration or create one in the GUI. Select the heater channel and its thermal model, then create or edit a named program in the program tree on the left.
+3. For a test run, create a separate program or copy an existing one. Set the stage temperature, hold time, ramp power, ramp cutoff delta and approach power. The GUI can apply this experimental configuration in RAM.
+4. Click **Start selected program** (`Запустить выбранную`). The GUI checks the configuration and uploads it to RAM when necessary, selects the program, and starts the session. Live plots show measured temperatures and target curves, and the status bar shows output states.
+5. Stop the test using **Stop** (`Стоп`) or the controller button. Leave telemetry recording during the subsequent temperature rise and cooldown when evaluating thermal inertia. CSV records can be used by the calibration tools to estimate the thermal parameters and verify the model on a separate run.
+6. When the configuration is ready, save the TOML file on the PC and use **Save all profiles to flash** (`Сохранить все профили во flash`) to store the complete configuration in the controller. The program can then run from the local menu.
+
+Programs run autonomously in the STM32. Closing the GUI or disconnecting USB during a normal run leaves the heating session active. The GUI and firmware must use matching HT1 v3 / schema 3 / flash v9 versions.
 
 An [example profile](scripts/profiles/oven-template.toml) and a [program library for the calibrated aluminium-disk heater](scripts/profiles/aluminium-disk-447g-programs.toml) are included.
 
 **Documentation**
 
-- [Firmware build and operation](firmware/README.md)
-- [Heating programs and TOML format](firmware/PROGRAMS.md)
-- [Python GUI, installation, and calibration tools](scripts/README.md)
-- [HT1 control interface](firmware/CONTROL_INTERFACE.md)
+- [Firmware build and operation](docs/FIRMWARE.md)
+- [Heating programs and TOML format](docs/PROGRAMS.md)
+- [Python GUI, installation, and calibration tools](docs/PYTHON_GUI.md)
+- [Thermal calibration and physical model](docs/THERMAL_CALIBRATION.md)
+- [HT1 control interface](docs/CONTROL_INTERFACE.md)
 
 ---
 
