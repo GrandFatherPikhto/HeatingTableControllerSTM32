@@ -11,4 +11,4 @@ dist/
 handoff/
 backups/
 logs/
-scripts/logs/
+scripts/logs/*
