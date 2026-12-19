@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "encoder.h"
 #include "stm32f1xx_hal.h"
 #include <string.h>
 
@@ -20,6 +21,7 @@ static uint8_t rx_byte;
 static volatile uint8_t rx_buffer[256];
 static volatile unsigned rx_head, rx_tail;
 static bool spi_ready;
+static volatile bool encoder_ready;
 
 static void gpio_init(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull)
 {
@@ -32,6 +34,7 @@ static void gpio_init(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t
 void SysTick_Handler(void)
 {
     HAL_IncTick();
+    if (encoder_ready) encoder_sample(GPIOA->IDR);
 }
 
 void USART1_IRQHandler(void)
@@ -122,6 +125,8 @@ void board_init(void)
         .FirstBit = SPI_FIRSTBIT_MSB
     };
     spi_ready = HAL_SPI_Init(&spi) == HAL_OK;
+    encoder_init(GPIOA->IDR);
+    encoder_ready = true;
 }
 
 void watchdog_start(void)

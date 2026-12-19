@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "encoder.h"
 #include "stm32f1xx_hal.h"
 #include <stdio.h>
 #include <string.h>
@@ -63,28 +64,6 @@ static char desired[2][LCD_COLUMNS + 1];
 static char displayed[2][LCD_COLUMNS];
 static char command_reply[160];
 static unsigned reply_length;
-
-static int encoder_step(uint32_t pins)
-{
-    static const int8_t transitions[16] = {
-        0, 1, -1, 0, -1, 0, 0, 1, 1, 0, 0, -1, 0, -1, 1, 0
-    };
-    static unsigned previous = 3;
-    static int movement;
-    unsigned phase = pins & 3U;
-    if ((previous ^ phase) == 3) {
-        movement = 0;
-    }
-    movement += transitions[(previous << 2) | phase];
-    previous = phase;
-    if (phase != 3) {
-        return 0;
-    }
-
-    int step = (movement == 4) - (movement == -4);
-    movement = 0;
-    return step;
-}
 
 static Click button_click(uint32_t pins, uint32_t now)
 {
@@ -996,7 +975,7 @@ int main(void)
         process_serial();
         if (lcd_ok) {
             uint32_t pins = GPIOA->IDR;
-            int step = encoder_step(pins);
+            int step = encoder_read();
             Click click = button_click(pins, now);
             handle_input(step, click);
             if (running) regulate();

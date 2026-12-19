@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <sys/mman.h>
+#include "../../src/encoder.c"
 #include "../../src/thermal_model.c"
 #include "../../src/settings.c"
 #define main controller_main
@@ -668,6 +669,69 @@ static void test_temperature_tuning(void)
     record[2]=WORDS+1; assert(!decode(record,h,&sound,&data,models,&decoded));
 }
 
+static void encoder_cycle(int direction)
+{
+    static const unsigned forward[] = {2, 0, 1, 3};
+    static const unsigned reverse[] = {1, 0, 2, 3};
+    const unsigned *phases = direction > 0 ? forward : reverse;
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        /* A phase lasts three 1 ms interrupt samples. No foreground polling. */
+        for (unsigned tick = 0; tick < 3; ++tick) encoder_sample(phases[phase]);
+    }
+}
+
+static void test_encoder(void)
+{
+    encoder_init(3);
+    for (unsigned i = 0; i < 100; ++i) encoder_sample(3);
+    assert(encoder_read() == 0);
+    /* Foreground blocked for 480 ms, e.g. by model/LCD work. Preserve detents
+     * and their direction, rather than collapsing turns into a signed sum. */
+    for (unsigned i = 0; i < 40; ++i) encoder_cycle(i < 25 ? 1 : -1);
+    for (unsigned i = 0; i < 40; ++i) assert(encoder_read() == (i < 25 ? 1 : -1));
+    assert(encoder_read() == 0);
+
+    /* Contact bounce and a cancelled partial turn produce no extra step. */
+    const unsigned bounce[] = {1, 3, 1, 0, 1, 0, 2, 0, 2, 3, 2, 3};
+    for (unsigned i = 0; i < sizeof bounce / sizeof *bounce; ++i) encoder_sample(bounce[i]);
+    assert(encoder_read() == -1 && encoder_read() == 0);
+    encoder_sample(1); encoder_sample(0); encoder_sample(1); encoder_sample(3);
+    assert(encoder_read() == 0);
+
+    /* A missed/invalid two-bit transition must never invent a detent. */
+    encoder_sample(0); encoder_sample(2); encoder_sample(3);
+    assert(encoder_read() == 0);
+    encoder_cycle(-1);
+    assert(encoder_read() == -1 && encoder_read() == 0);
+    encoder_init(0); /* Power-on between detents. */
+    encoder_sample(2); encoder_sample(3);
+    assert(encoder_read() == 0);
+
+    /* Bounded queue: retain existing events and recover after overflow/wrap. */
+    encoder_init(3);
+    for (unsigned i = 0; i < 100; ++i) encoder_cycle(1);
+    unsigned count = 0;
+    while (encoder_read()) ++count;
+    assert(count == 63);
+    for (unsigned i = 0; i < 300; ++i) {
+        encoder_cycle(-1);
+        assert(encoder_read() == -1 && encoder_read() == 0);
+    }
+
+    /* Apply delayed events through the real menu: boolean settings must see
+     * every detent too, even when several turns occurred during one calculation. */
+    running = false; fault = NO_FAULT; screen = EDIT; channel = option = 0; draft = 0;
+    encoder_cycle(1); encoder_cycle(1); encoder_cycle(-1);
+    for (unsigned i = 0; i < 3; ++i) {
+        int step = encoder_read();
+        assert(step != 0);
+        handle_input(step, NO_CLICK);
+        assert(draft == (int)((i + 1) % 2));
+    }
+    assert(encoder_read() == 0);
+    screen = HOME;
+}
+
 #include "test_control_protocol.inc"
 
 int main(int argc, char **argv)
@@ -705,5 +769,6 @@ int main(int argc, char **argv)
     test_model_closed_loop();
     test_programs();
     test_control_protocol();
-    puts("PASS: packed settings v9, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure");
+    test_encoder();
+    puts("PASS: packed settings v9, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure, queued encoder/bounce/foreground stalls");
 }
