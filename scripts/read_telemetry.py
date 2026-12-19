@@ -217,7 +217,7 @@ def main(argv=None) -> int:
     action.add_argument("--probe", action="store_true", help="проверить USART, GET и MGET без изменения настроек")
     action.add_argument("--analyze", type=Path, help="разобрать CSV: отключение выхода и температурный выбег")
     action.add_argument("--read-profile", type=Path, help="прочитать настройки контроллера в новый TOML/JSON-файл")
-    action.add_argument("--upload-profile", type=Path, help="загрузить TOML/JSON-настройки и проверить чтением обратно")
+    action.add_argument("--upload-profile", type=Path, help="совместимая загрузка настроек; для полного профиля используй heating-upload")
     action.add_argument("--convert-profile", type=Path, help="преобразовать TOML/JSON, результат задать через --save-profile")
     action.add_argument("--describe-profile", type=Path, help="показать паспорт и физические оценки из TOML/JSON")
     action.add_argument("--fit-profile", type=Path, nargs="+", help="совместно подобрать тепловую модель по 2+ CSV")

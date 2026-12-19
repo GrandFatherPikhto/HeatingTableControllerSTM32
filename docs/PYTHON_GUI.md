@@ -24,6 +24,26 @@ python -m venv .venv
 
 All subsequent examples assume scripts/ is the current directory. requirements.txt, requirements-gui.txt and requirements-model.txt also use this directory. On Windows, substitute `.\.venv\Scripts\python.exe` for `.venv/bin/python` in the remaining commands. Ordinary CSV recording and JSON profiles work without tomlkit, which is required for TOML.
 
+## Uploading a complete profile without GUI
+
+For a command-line setup that only uploads profiles, the base package is sufficient. Install it from scripts/ in the virtual environment with `python -m pip install -e .` (the interpreter should be the one in .venv).
+
+```sh
+.venv/bin/python upload_profile.py profiles/aluminium-disk-447g-programs.toml
+# Or use the installed command:
+.venv/bin/heating-upload profiles/aluminium-disk-447g-programs.toml --port /dev/ttyACM0
+```
+
+Windows (PowerShell):
+
+```powershell
+.\.venv\Scripts\python.exe upload_profile.py profiles/aluminium-disk-447g-programs.toml --port COM3
+```
+
+The profile must contain both H1 and H2 channel definitions. Upload always replaces the complete configuration, including both models and the program library. An omitted model is cleared, and a missing or empty programs section stores an empty library. The uploader checks the profile, uses HT1 v3 CBEGIN…CCOMMIT just like the GUI, and verifies the active and saved hashes and the readback configuration. Heating remains off.
+
+The serial port and baud can be specified with --port/--baud; otherwise the uploader uses gui.port/gui.baud from the profile or automatic port detection and 115200 baud. For telemetry capture, calibration, profile inspection or legacy partial-setting transfers, use the auxiliary read_telemetry.py tool described below.
+
 ## Graphical user interface (GUI)
 
 The GUI provides a program and physical-model editor, start/stop controls, plotting and telemetry recording. It requires PyQt6 and pyqtgraph.
@@ -160,6 +180,8 @@ The probe sends only GET and MGET, reporting received bytes/telemetry rows and r
 
 ## Reading and uploading settings
 
+Use the dedicated uploader above for normal full-profile uploads. The older read_telemetry.py options below remain available for diagnostics, readback and historical partial model/settings files.
+
 First update the firmware over SWD so that it supports USART commands. For bidirectional communication, add **debugger TX → J3.4 (RX, PA10)** while retaining controller TX → debugger RX and common GND. Use 3.3 V logic levels.
 
 Stop the heating session with the controller button and close the Python reader or PlatformIO monitor before exchanging settings:
@@ -268,7 +290,7 @@ A complete example with the experimental model already included:
 
 ```sh
 # From scripts/, after updating the firmware and stopping heating:
-.venv/bin/python read_telemetry.py --upload-profile profiles/aluminium-disk-447g-programs.toml
+.venv/bin/python upload_profile.py profiles/aluminium-disk-447g-programs.toml
 ```
 
 On the LCD home screen, select Programs → Photo_80 / Heat_100 / Sold_240 / Metall_160, then press Start separately. Manual restores ordinary Heater 01/02 settings. A program runs on its specified channel, leaving the other heater off. Program names and all stage fields can be edited in the GUI and saved in TOML. Reading via CLI/GUI returns the library and selected_program (0=Manual). The library upload selects Manual, leaving heating stopped.

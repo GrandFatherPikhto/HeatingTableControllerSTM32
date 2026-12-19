@@ -25,9 +25,10 @@ model = [
 ]
 
 [project.scripts]
+heating-upload = "upload_profile:main"
 heating-reader = "read_telemetry:main"
 heating-gui = "gui.__main__:main"
 
 [tool.setuptools]
 packages = ["gui"]
-py-modules = ["controller_link", "heater_model", "profile_io", "read_telemetry"]
+py-modules = ["controller_link", "heater_model", "profile_io", "read_telemetry", "upload_profile"]

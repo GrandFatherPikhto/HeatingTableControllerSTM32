@@ -62,11 +62,11 @@ From scripts/, run `.venv/bin/python check_firmware.py` (Linux with the cc compi
 From scripts/, after upgrading the firmware, stopping heating, and releasing the UART port:
 
 ```sh
-.venv/bin/python read_telemetry.py --upload-profile profiles/aluminium-disk-447g-test-100.toml
+.venv/bin/python upload_profile.py profiles/aluminium-disk-447g-test-100.toml
 .venv/bin/python read_telemetry.py --read-profile profiles/controller-readback.toml
 ```
 
-Add --channel 2 to read the H2 model. Upload atomically saves settings, PWM period and coefficients, verifies by readback and leaves heating off. Coefficients and programs are saved in flash v9. Incompatible older formats require uploading the working configuration from GUI after flashing.
+Add --channel 2 to read the H2 model. The dedicated uploader atomically saves the complete settings, PWM periods, models and program library, verifies by readback and leaves heating off. This Manual test profile has an empty program library. Coefficients and programs are saved in flash v9. Incompatible older formats require uploading the working configuration from GUI after flashing.
 
 For 30 seconds after enabling/replacing a model or restarting, the estimator observes with the output off. This enables estimation of residual heat on a warm start. Observation begins before pressing Start. Brief gross spikes keep the output off until four consecutive usable samples. Raw temperatures always determine fault shutdowns. An open sensor or reaching 300 °C stops the run immediately. fault=4 means an invalid model/setpoint and the LCD displays Profile error.
 

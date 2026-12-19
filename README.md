@@ -101,6 +101,16 @@ An optional profile file can be supplied at startup, for example in Windows:
 
 In Linux/macOS, use `.venv/bin/python` with the same arguments. Without `--profile`, the GUI opens `profiles/oven.toml` if available or initializes a default configuration.
 
+### Command-line profile upload
+
+For uploading a complete saved profile without the GUI, from `scripts/` run:
+
+```powershell
+.\.venv\Scripts\python.exe upload_profile.py profiles/aluminium-disk-447g-programs.toml --port COM3
+```
+
+On Linux/macOS, use `.venv/bin/python` and the appropriate serial port. The port is optional when it can be taken from the profile or detected automatically. The uploader uses the same HT1 v3 atomic configuration transaction as the GUI, writes the entire configuration to flash and verifies it by readback. It leaves heating stopped. A profile must describe both channels. If it has no program library, the upload stores an empty library.
+
 ### Upload a program or run a test from the GUI
 
 1. Connect the 3.3 V USB–UART adapter to J3 (controller TX → adapter RX, controller RX ← adapter TX, common GND). Set the port and baud rate to 115200 and connect to the controller.
