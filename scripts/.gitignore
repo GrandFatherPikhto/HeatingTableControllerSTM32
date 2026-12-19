@@ -10,3 +10,5 @@ dist/
 .ruff_cache/
 handoff/
 backups/
+logs/
+scripts/logs/
