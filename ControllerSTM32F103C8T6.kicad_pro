@@ -269,7 +269,7 @@
       "internal_id": "",
       "mfg": "",
       "mpn": "",
-      "sch_revision": ""
+      "sch_revision": "0.99.1"
     },
     "layer_pairs": [],
     "layer_presets": [],
@@ -780,7 +780,7 @@
         "uuid": "0387818a-97f1-47dc-93ce-1ae8b3093201"
       }
     ],
-    "used_designators": "#FLG1-8,#FLG13-14,#PWR1-103,BZ1,C1-38,C92-112,D1-6,F1,FB1-2,FB9-10,H1-8,J1-11,Q1-6,R1-26,R73-74,SW1,U1-7,Y1-4",
+    "used_designators": "#FLG1-8,#FLG13-14,#PWR1-103,BZ1,C1-38,C92-112,D1-6,F1,FB1-2,FB9-10,H1-8,J1-11,Q1-6,R1-29,R73-74,SW1,U1-7,Y1-4",
     "variants": []
   },
   "sheets": [
@@ -797,7 +797,11 @@
       "MCU"
     ]
   ],
-  "text_variables": {},
+  "text_variables": {
+    "AUTHOR": "GrandfatherPikhto",
+    "DATE": "Dec 11 2026",
+    "PRODUCT": "HeatingTable Controller STM32"
+  },
   "tuning_profiles": {
     "meta": {
       "version": 0

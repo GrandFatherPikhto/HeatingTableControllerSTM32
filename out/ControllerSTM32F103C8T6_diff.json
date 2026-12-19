@@ -3,8 +3,5 @@
   "removed_nets": [],
   "reclassified": [],
   "added_components": [],
-  "removed_components": [
-    "R19",
-    "R20"
-  ]
+  "removed_components": []
 }

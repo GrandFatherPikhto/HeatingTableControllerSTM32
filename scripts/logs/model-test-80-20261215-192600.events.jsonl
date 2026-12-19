@@ -1,5 +1,0 @@
-{"received_at_utc": "2026-12-15T19:26:00.011+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
-{"received_at_utc": "2026-12-15T19:26:04.847+03:00", "event": "bundle", "hash": 915017181, "saved_hash": 915017181, "snapshot": "model-test-80-20261215-192600-applied-368a0ddd.toml", "programs": ["Photo_80", "Heat_100", "Sold_240", "Metall_160", "Sold_180", "Sold_200", "Sold_190", "Sold_175"]}
-{"received_at_utc": "2026-12-15T19:26:13.683+03:00", "event": "save", "hash": 915017181, "state": {"revision": 5, "active_hash": 915017181, "saved_hash": 915017181, "dirty": 0, "ram": 0, "token": 1076861621, "received_mask": 2047}, "ack": true, "reconciled": false}
-{"received_at_utc": "2026-12-15T19:26:18.504+03:00", "event": "bundle", "hash": 915017181, "saved_hash": 915017181, "snapshot": "model-test-80-20261215-192600-applied-368a0ddd.toml", "programs": ["Photo_80", "Heat_100", "Sold_240", "Metall_160", "Sold_180", "Sold_200", "Sold_190", "Sold_175"]}
-{"received_at_utc": "2026-12-15T19:26:23.802+03:00", "event": "segment_end", "rows": 97}

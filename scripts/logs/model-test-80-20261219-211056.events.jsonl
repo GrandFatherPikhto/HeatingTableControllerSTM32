@@ -1,3 +1,0 @@
-{"received_at_utc": "2026-12-19T21:10:56.465+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
-{"received_at_utc": "2026-12-19T21:10:59.339+03:00", "event": "job_cancelled", "name": "sync", "reason": "задание отменено при закрытии соединения"}
-{"received_at_utc": "2026-12-19T21:10:59.374+03:00", "event": "segment_end", "rows": 10}
