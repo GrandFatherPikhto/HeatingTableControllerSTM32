@@ -1,0 +1,56 @@
+# Паспорт одной печи/плиты. Скопируй под своим именем и заполни известные данные.
+# Физические параметры пока описывают установку; текущий регулятор использует Lead.
+version = 1
+heating_points = []
+
+[oven]
+id = "oven-01" # Стабильное имя для библиотеки печей на компьютере.
+name = "Новая печь"
+notes = "Укажи сборку, теплоизоляцию и особенности установки"
+max_temp_c = 250.0
+
+[calibration]
+status = "not_calibrated" # Это не подтверждение точности регулирования.
+load_description = "Укажи диск и типовую рабочую нагрузку"
+requested_min_c = 50.0
+requested_max_c = 200.0
+# ambient_c = 25.0
+# validated_min_c = ... # Заполнять только после независимой проверки модели.
+# validated_max_c = ...
+# source_logs = ["logs/test-01.csv", "logs/test-02.csv"]
+source_logs = ["logs/oven-01-250.csv", "logs/oven-02-250.csv"]
+
+[[channels]]
+channel = 1
+lead_s = 0 # 0 — обычный термостат. Укажи оценку после опыта.
+# enabled = false
+# minutes = 10 # 0 = Inf
+# target_c = 100
+enabled = true
+minutes = 0
+target_c = 250
+
+[channels.hardware]
+sensor_mount = "Укажи место и способ крепления термопары"
+# material = "aluminium" # Материал диска, а не обязательно нагревателя.
+# disk_mass_kg = ...
+# heater_mass_kg = ... # Отдельно от массы лежащего на нагревателе диска.
+# heater_resistance_ohm = ...
+# resistance_reference_c = ... # Температура, при которой измерялось сопротивление.
+# reference_voltage_v = ... # Реальное напряжение, если известно.
+# rated_power_w = ... # Паспортная/измеренная мощность, если известна.
+# specific_heat_j_kg_k = ...
+# specific_heat_reference_c = ...
+# disk_diameter_m = ...
+# disk_thickness_m = ...
+# exposed_area_m2 = ...
+# emissivity = ... # (0, 1]; у алюминия сильно зависит от состояния поверхности.
+[[channels]]
+channel = 2
+enabled = false
+minutes = 0
+target_c = 100
+lead_s = 0
+
+[gui]
+baud = 115200

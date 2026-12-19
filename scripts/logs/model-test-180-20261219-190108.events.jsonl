@@ -1,0 +1,3 @@
+{"received_at_utc": "2026-12-19T19:01:08.392+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
+{"received_at_utc": "2026-12-19T19:01:13.042+03:00", "event": "bundle", "hash": 915017181, "saved_hash": 915017181, "snapshot": "model-test-180-20261219-190108-applied-368a0ddd.toml", "programs": ["Photo_80", "Heat_100", "Sold_240", "Metall_160", "Sold_180", "Sold_200", "Sold_190", "Sold_175"]}
+{"received_at_utc": "2026-12-19T19:02:04.139+03:00", "event": "segment_end", "rows": 203}

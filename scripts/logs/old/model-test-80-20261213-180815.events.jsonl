@@ -1,0 +1,4 @@
+{"received_at_utc": "2026-12-13T18:08:15.870+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
+{"received_at_utc": "2026-12-13T18:08:17.279+03:00", "event": "bundle", "hash": 2587571303, "saved_hash": 2587571303, "snapshot": "model-test-80-20261213-180815-applied-9a3b3467.toml", "programs": []}
+{"received_at_utc": "2026-12-13T18:08:19.078+03:00", "event": "job_failed", "name": "status", "error": "соединение закрыто"}
+{"received_at_utc": "2026-12-13T18:08:19.078+03:00", "event": "segment_end", "rows": 26}

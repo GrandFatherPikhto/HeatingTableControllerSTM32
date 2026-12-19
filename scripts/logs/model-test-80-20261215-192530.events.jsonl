@@ -1,0 +1,4 @@
+{"received_at_utc": "2026-12-15T19:25:30.606+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
+{"received_at_utc": "2026-12-15T19:25:35.413+03:00", "event": "bundle", "hash": 915017181, "saved_hash": 915017181, "snapshot": "model-test-80-20261215-192530-applied-368a0ddd.toml", "programs": ["Photo_80", "Heat_100", "Sold_240", "Metall_160", "Sold_180", "Sold_200", "Sold_190", "Sold_175"]}
+{"received_at_utc": "2026-12-15T19:25:50.667+03:00", "event": "save", "hash": 915017181, "state": {"revision": 5, "active_hash": 915017181, "saved_hash": 915017181, "dirty": 0, "ram": 0, "token": 2917566657, "received_mask": 2047}, "ack": true, "reconciled": false}
+{"received_at_utc": "2026-12-15T19:25:51.601+03:00", "event": "segment_end", "rows": 82}

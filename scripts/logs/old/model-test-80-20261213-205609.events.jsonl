@@ -1,0 +1,6 @@
+{"received_at_utc": "2026-12-13T20:56:09.791+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
+{"received_at_utc": "2026-12-13T20:56:12.809+03:00", "event": "bundle", "hash": 3259433411, "saved_hash": 3259433411, "snapshot": "model-test-80-20261213-205609-applied-c24701c3.toml", "programs": ["Photores80", "Heat100", "Sold240", "Metall160"]}
+{"received_at_utc": "2026-12-13T20:56:18.029+03:00", "event": "save", "hash": 3259433411, "state": {"revision": 6, "active_hash": 3259433411, "saved_hash": 3259433411, "dirty": 0, "ram": 0, "token": 70031570, "received_mask": 30847}, "ack": true, "reconciled": false}
+{"received_at_utc": "2026-12-13T20:56:21.049+03:00", "event": "bundle", "hash": 3259433411, "saved_hash": 3259433411, "snapshot": "model-test-80-20261213-205609-applied-c24701c3.toml", "programs": ["Photores80", "Heat100", "Sold240", "Metall160"]}
+{"received_at_utc": "2026-12-13T20:56:26.072+03:00", "event": "start", "program": "Photores80", "session": 3, "hash": 3259433411, "uploaded": false, "ack": true, "snapshot": "model-test-80-20261213-205609-applied-c24701c3.toml"}
+{"received_at_utc": "2026-12-13T21:19:39.921+03:00", "event": "segment_end", "rows": 5560}

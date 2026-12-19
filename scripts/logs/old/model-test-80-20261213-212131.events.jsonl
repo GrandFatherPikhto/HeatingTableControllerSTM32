@@ -1,0 +1,8 @@
+{"received_at_utc": "2026-12-13T21:21:31.638+03:00", "event": "segment_start", "hash": null, "state": {}, "status": {}, "caps": {}, "snapshot": null, "programs": []}
+{"received_at_utc": "2026-12-13T21:21:33.045+03:00", "event": "bundle", "hash": 964036268, "saved_hash": 964036268, "snapshot": "model-test-80-20261213-212131-applied-397606ac.toml", "programs": []}
+{"received_at_utc": "2026-12-13T21:21:38.679+03:00", "event": "save", "hash": 3868200270, "state": {"revision": 2, "active_hash": 3868200270, "saved_hash": 3868200270, "dirty": 0, "ram": 0, "token": 3512540190, "received_mask": 127}, "ack": true, "reconciled": false}
+{"received_at_utc": "2026-12-13T21:21:41.909+03:00", "event": "bundle", "hash": 3868200270, "saved_hash": 3868200270, "snapshot": "model-test-80-20261213-212131-applied-e6900d4e.toml", "programs": ["Photores80", "Heat100", "Sold240", "Metall160"]}
+{"received_at_utc": "2026-12-13T21:24:04.783+03:00", "event": "save", "hash": 3868200270, "state": {"revision": 1, "active_hash": 3868200270, "saved_hash": 3868200270, "dirty": 0, "ram": 0, "token": 3847943778, "received_mask": 127}, "ack": true, "reconciled": false}
+{"received_at_utc": "2026-12-13T21:24:15.412+03:00", "event": "start", "program": "Photores80", "session": 1, "hash": 3868200270, "uploaded": false, "ack": true, "snapshot": "model-test-80-20261213-212131-applied-e6900d4e.toml"}
+{"received_at_utc": "2026-12-13T21:24:18.433+03:00", "event": "bundle", "hash": 3868200270, "saved_hash": 3868200270, "snapshot": "model-test-80-20261213-212131-applied-e6900d4e.toml", "programs": ["Photores80", "Heat100", "Sold240", "Metall160"]}
+{"received_at_utc": "2026-12-13T21:46:33.918+03:00", "event": "segment_end", "rows": 5771}

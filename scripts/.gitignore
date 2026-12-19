@@ -1,0 +1,12 @@
+# Python-артефакты внутри scripts: окружение, кэши импорта и сборка пакета.
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+handoff/
+backups/

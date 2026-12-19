@@ -1,0 +1,38 @@
+{
+  "source": "logs/Новая-печь_100-20261212-230519.csv",
+  "source_sha256": "828424f5a398fae03239ff069da180af537bb49458b1090f304917976bd5e6b2",
+  "last_received_at_utc": "2026-12-12T20:11:38.490+00:00",
+  "discarded_buffer_rows": 9,
+  "run_start_missing_s": 18.565,
+  "end_temp_c": 116.5,
+  "observed_max_c": 116.75,
+  "observed_max_elapsed_s": 373.0,
+  "last_on_elapsed_s": 155.25000000000003,
+  "last_on_temp_c": 79.75,
+  "faults": [
+    "0"
+  ],
+  "model_initial_heater_c": 38.209128546285015,
+  "model_validation": {
+    "source_csv": "logs/pwm-test-20261212-230519/run.csv",
+    "sha256": "7e666c735e906e672673b7d874fe6e157c9db7c98e00cd4c62c7e48c6a845a14",
+    "ambient_c": 27.0,
+    "initialization_s": 20,
+    "cold_start": false,
+    "has_cooldown": false,
+    "has_coast": false,
+    "rmse_c": 9.732613821988766,
+    "max_error_c": 14.96058809431473,
+    "raw_rmse_c": 9.732613821988766,
+    "raw_max_error_c": 14.96058809431473,
+    "total_temperature_samples": 1516,
+    "excluded_temperature_samples": 0,
+    "measured_peak_c": 116.75,
+    "raw_measured_peak_c": 116.75,
+    "predicted_peak_c": 101.75457002331002,
+    "peak_time_error_s": 3.25,
+    "min_measured_c": 25.25,
+    "max_measured_c": 116.75
+  },
+  "model_prediction_at_observed_peak_c": 101.7525846747021
+}
