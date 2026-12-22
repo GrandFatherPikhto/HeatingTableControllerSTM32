@@ -2,7 +2,7 @@
 
 *Читать на русском: [PROGRAMS_ru.md](PROGRAMS_ru.md)*
 
-The program library shares a 1024-byte budget with the thermal models and controller settings. The total size determines the number of programs and their lengths, replacing the former fixed limits of eight programs with four stages each. The three ramp parameters belong to individual stages.
+The program library shares a 1024-byte budget with the thermal models and controller settings. The total size determines the number of programs and their lengths, replacing the former fixed limits of eight programs with four stages each. The ramp parameters and the per-stage emergency threshold belong to individual stages.
 
 ## Selecting a program on the controller
 
@@ -20,15 +20,21 @@ Raw measurements determine fault shutdowns. Sensor failure, reaching the active 
 
 ## TOML
 
-With a nonzero cutoff delta, `programs.control.integral_time_s` enables slow
-approach-power adjustment using fresh measurements within ±5 °C of target.
-A 1 °C error sustained for this time changes power by one percentage point.
-Correction is limited to ±10 percentage points, and total power to 0 through
-ramp power, without integrator windup beyond these limits. Zero approach power
-keeps output off. A zero integral time disables and clears correction. Stopping
-or changing stages also clears it. Ramp behavior, PWM period, target shutoff,
-reheating 2 °C below target, and the emergency threshold remain in effect.
-Integral duty adjustments preserve the PWM window phase.
+With a nonzero cutoff delta, `programs.control.integral_time_s` (0–3600 s,
+default 300) adjusts the approach power. Zero disables and clears the correction,
+restoring the fixed nominal approach power. In the approach phase, fresh
+measurements within ±5 °C of the target accumulate: a 1 °C error sustained for
+`integral_time_s` seconds changes power by one percentage point (not by one
+percent of the previous power). The correction is limited to ±10 percentage
+points, and the total power is clamped between 0 and the ramp power; beyond
+these limits the integrator does not accumulate. A single measurement is not
+integrated more than once, and an interval longer than one second between
+measurements does not count. Resetting the model estimator neither clears this
+correction nor breaks the PWM period; the window is counted on wall-clock time.
+The correction is cleared on stop, fault and stage change, and is kept during
+reheating within the same stage. It does not remove the first inertial overshoot
+and does not cancel the 2 °C hysteresis. In model mode (zero cutoff delta) the
+integral enters the heat-flow calculation instead.
 
 ```toml
 [[programs]]

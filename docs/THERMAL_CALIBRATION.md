@@ -80,6 +80,8 @@ Different ovens share the algorithm and file format, with individual physical pa
 
 With Profile On, the controller estimates stored heat and reduces average power in advance. The [MOC3063 power board](https://github.com/GrandFatherPikhto/HeatingTablePower) supports burst control, changing the on-time fraction with switching around the mains zero crossings. A dedicated calibration mode with a directly prescribed average power was not yet implemented at the time of these notes. The current GUI supports experimental heating programs with ramp/approach power limits and live telemetry.
 
+The controller's heater outputs are logic-level control signals to the triac board. A software off command does not break the mains circuit if a power switch fails, so mains operation requires an independent temperature limiter.
+
 Equipment models and process programs are stored separately. The first describes the oven's dynamic response, and the second defines warm-up, hold and cooldown stages. The same recipe can be used on different ovens with their respective models, provided the equipment can physically reach the required temperatures and rates.
 
 ## The 100–250 °C range and curve shape

@@ -36,20 +36,28 @@ The controller supports two ways to compensate for this:
 - In manual mode with `Profile Off`, the `Lead` parameter anticipates heating cutoff using the measured temperature rise rate.
 - With `Profile On`, the controller uses a physical model of the heater and aluminium plate. It estimates stored heat, thermal contact and heat losses, predicts the temperature peak after cutoff, and adjusts the requested power accordingly.
 
-Each temperature stage in a heating program has its own ramp and approach parameters:
+Each temperature stage has its own target, hold time, ramp and approach parameters:
 
-1. **Ramp power** sets the fixed requested power before a nonzero cutoff delta is reached. At 100%, the heater stays continuously on while permitted by the protections.
-2. **Ramp cutoff delta** specifies how far below the target the regulator switches to the approach phase. A zero delta enables model-based regulation throughout the ramp. With a nonzero delta, the ramp follows its configured power until the measured temperature reaches the cutoff. At the cutoff the programmed PWM duty starts.
-3. **Approach power** specifies the fixed PWM duty below the target after the cutoff. At the target heating switches off and resumes 2 °C below it. The PWM window is 1–10 seconds (2 seconds by default).
-4. **Hold time** starts accumulating once the measured temperature is within ±2 °C of the target and pauses outside that band. The final stage can hold indefinitely.
+1. **Ramp power** (`max_power_pct`) sets the requested power before the ramp cutoff is reached. At 100%, the heater stays continuously on while permitted by the protections; a lower value uses the same PWM window.
+2. **Ramp cutoff delta** (`ramp_cutoff_delta_c`) specifies how far below the target the regulator switches to the approach phase; the threshold equals target minus delta. A zero delta enables model-based regulation throughout the stage. With a nonzero delta, the measured temperature determines the switch: ramp power below the threshold, approach power at and above it. Ramp resumes only after cooling below the threshold minus 2 °C.
+3. **Approach power** (`approach_power_pct`) is the nominal PWM duty below the target after the cutoff. With the program's integral time set to zero it stays fixed. With a nonzero integral time, fresh readings within ±5 °C of the target gradually adjust it by up to ±10 percentage points, bounded between 0 and the ramp power. At the target heating switches off and resumes 2 °C below it. An approach power of 0 stays off until the return to ramp; the integrator does not switch it on. The PWM window is 1–10 seconds (2 seconds by default).
+4. **Hold time** (`hold_min`) accumulates once the measured temperature is within ±2 °C of the target and pauses outside that band. `hold_min = 0` is allowed only in the final stage and means indefinite holding. A model-based stage additionally requires a ready estimator.
+5. **Emergency threshold** (`trip_c`) is set per stage, must be strictly above the stage target and at most 300 °C (default 300). When the raw measured temperature reaches it, the session stops and both outputs switch off.
 
-For example, the included `Photo_80` program for the calibrated aluminium-disk heater requests continuous 100% power during warm-up to 40 °C, then uses fixed 10% PWM to approach 80 °C with a 2-second window. The program trip temperature is checked against the measured temperature. At the target the output switches off.
+For example, the included `Photo_80` program for the aluminium-disk heater has a target of 80 °C and a ramp cutoff delta of 50 °C, so it ramps at 100% power up to 30 °C and then approaches with a nominal 30% PWM duty in a 2-second window. Its emergency threshold is 300 °C. These values are an experimental starting point, not a validated process.
 
 ### Profiles and heating programs
 
-The GUI supports multiple TOML configuration files for different heaters, plate geometries and applications. Each configuration contains the settings and physical models for H1 and H2 and can include a library of named heating programs. A program operates on one selected channel and can contain multiple temperature stages.
+The project distinguishes several related concepts:
 
-For example, the included `Metall_160` program holds 60 °C for 15 minutes and then 160 °C for 15 minutes. Separate programs can be defined for drying, soldering, metallization or test heating, with different targets, times and power limits. The controller stores the active library, both thermal models and settings within a shared 1024-byte configuration budget.
+- A **TOML configuration file** is the complete oven set: channel settings, both physical thermal models and a library of programs.
+- A **physical model** describes one channel's thermal response and is shared by all programs on that channel. On the LCD it is labelled `Profile`; it is opened with a separate editor in the GUI.
+- A **program** is a named sequence of stages assigned to one selected channel. On the LCD it lives under `Programs`. It runs only on its own channel; it is not a schedule for driving H1 and H2 at the same time.
+- A **stage** has its own `target_c`, `hold_min`, `max_power_pct`, `ramp_cutoff_delta_c`, `approach_power_pct` and `trip_c`. The program-level fields are the name, channel, `pwm_period_s` and three tuning parameters.
+
+`Manual` keeps the ordinary per-channel settings (target, time, lead, PWM period) and does not use a program. A program's UUID exists only on the PC.
+
+For example, the included `Metall_160` program holds 60 °C for 15 minutes and then 160 °C for 15 minutes. Separate programs can be defined for drying, soldering, metallization or test heating, with different targets, times and power limits. The controller stores the active library, both thermal models and settings within a shared 1024-byte budget: `130 + 26 × programs + 10 × stages`. The maximum 24 programs and 86 stages cannot be reached at the same time.
 
 A complete library can be uploaded from the GUI, stored in flash and selected from the controller menu for subsequent standalone operation.
 
@@ -122,7 +130,7 @@ On Linux/macOS, use `.venv/bin/python` and the appropriate serial port. The port
 
 Programs run autonomously in the STM32. Closing the GUI or disconnecting USB during a normal run leaves the heating session active. The GUI and firmware must use matching HT1 v5 / schema 5 / flash v11 versions.
 
-An [example profile](scripts/profiles/oven-template.toml) and a [program library for the calibrated aluminium-disk heater](scripts/profiles/aluminium-disk-447g-programs.toml) are included.
+An [example profile](scripts/profiles/oven-template.toml) and a [program library for the aluminium-disk heater (experimental model)](scripts/profiles/aluminium-disk-447g-programs.toml) are included.
 
 **Documentation**
 
@@ -131,6 +139,7 @@ An [example profile](scripts/profiles/oven-template.toml) and a [program library
 - [Python GUI, installation, and calibration tools](docs/PYTHON_GUI.md)
 - [Thermal calibration and physical model](docs/THERMAL_CALIBRATION.md)
 - [HT1 control interface](docs/CONTROL_INTERFACE.md)
+- [Thermal model commands and historical flash formats](docs/MODEL_PROTOCOL.md)
 
 ---
 
@@ -139,7 +148,7 @@ An [example profile](scripts/profiles/oven-template.toml) and a [program library
 * **Microcontroller:** STM32F103C8T6 (LQFP-48) with an external 8 MHz HSE crystal and a 32.768 kHz LSE crystal for RTC.
 * **Dual-Channel Temperature Sensing:** Supports two K-type thermocouple modules based on **MAX6675** sharing a common SPI bus (`PA5` SCK, `PA6` MISO) with dedicated chip-select lines (`PA3`, `PA4`).
 * **Isolated Sensor Power Rails:** To minimize noise and cross-talk between thermocouple readings, the MCU and each MAX6675 module are powered by separate **AMS1117-3.3** linear voltage regulators (`U1`, `U2`, `U3`).
-* **Dual-Channel Heater Control:** Control outputs (`PB8` and `PB9`) are buffered by **74HC14D** (`U6`): two Schmitt-trigger inverters in series per channel, so the output follows the MCU pin (active high). The 10 kΩ pull-downs `R20`/`R19` on the buffer **inputs** keep both heaters off while the MCU is in reset or being flashed; `R14`/`R15` on the buffer **outputs** hold the lines low while the controller is unpowered or disconnected. The outputs drive the triac power board or an SSR. See note 4.
+* **Dual-Channel Heater Control:** Control outputs (`PB8` and `PB9`) are buffered by **74HC14D** (`U6`): two Schmitt-trigger inverters in series per channel, so the output follows the MCU pin (active high). The 10 kΩ pull-downs `R20`/`R19` on the buffer **inputs** keep both heaters off while the MCU is in reset or being flashed; `R14`/`R15` on the buffer **outputs** hold the lines low while the controller is unpowered or disconnected. The outputs drive the triac power board or an SSR. A software off command only stops these control signals: it does not disconnect the mains circuit if a power switch fails, so mains operation requires an independent temperature limiter. See note 4.
 * **User Interface:**
   * **LCD1602** character display interface over I2C (`PB6` SCL, `PB7` SDA) through an on-board bidirectional 3.3 V ↔ 5 V level shifter (**BSS138** `Q2`/`Q3`, 4.7 kΩ pull-ups on both sides).
   * Rotary encoder with push-button (`PA0`, `PA1`, `PA2`) through on-board 3.3 V ↔ 5 V level shifters (**BSS138** `Q4`–`Q6`, 4.7 kΩ pull-ups on both sides) for menu navigation and thermal profile configuration.

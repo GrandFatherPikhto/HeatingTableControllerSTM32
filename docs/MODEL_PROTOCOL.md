@@ -1,8 +1,8 @@
-# HT1 thermal model protocol and flash v7 (historical)
+# HT1 thermal model commands and historical flash formats
 
 *Читать на русском: [MODEL_PROTOCOL_ru.md](MODEL_PROTOCOL_ru.md)*
 
-This document describes the original model commands and historical flash formats. Current firmware uses [HT1 v5, schema 5 and flash v11](CONTROL_INTERFACE.md). Flash records v9 and v10 migrate automatically; earlier records require reloading.
+This document describes the model and settings commands (`GET2`/`SET2`/`MGET`/`MSET`/`MSET2`), which remain available in the current firmware, together with the historical flash layouts they used. The current firmware uses [HT1 v5, schema 5 and flash v11](CONTROL_INTERFACE.md); the C* commands there replace the historical program-library protocol. Flash records v9 and v10 migrate automatically; earlier records require reloading.
 
 ASCII commands, 115200 baud, 8N1. As for GET/SET, each line ends with a space, a decimal CRC16/Modbus calculated over the ASCII body before that space, and CRLF. Request IDs are 0–65535. Lines are shorter than 192 bytes. Values are unsigned decimal integers.
 
@@ -45,7 +45,7 @@ Flash v6 used 62 halfwords on the same two pages at 0x0800F800/0x0800FC00. Words
 
 Flash v7 added a library of up to eight programs with four stages each, preserving the v6 model and setting fields. The record occupied 208 halfwords. It used PGET/PBEGIN/PSET/PCOMMIT and saved model/settings and program library as separate atomic operations. Ordinary SET/MSET preserved the library and selected Manual. See [PROGRAMS.md](PROGRAMS.md) for the current replacement format.
 
-With Profile On, the firmware executes the physical model coefficients. The `cutoff_reference` table in TOML is reference information. The measured disk temperature corrects the hidden heater-temperature estimate, and the predicted maximum after power cutoff is computed numerically. The average-power controller accounts for thermal losses, setpoint error and the estimated heater temperature. Slow, bounded integral correction operates near the target. A predicted overshoot above the target by 2 °C forces power to zero with the default allowance. Each PWM window energizes the heater for the computed number of 250 ms intervals and carries fractional remainder into the next window. Empty windows are possible at low power. The PWM period applies with Profile On. There is a 30-second observation interval with the output off after initialization. Raw readings continue to determine faults independently of the estimator. The CSV retained its 16 fields, including fault code 4 (Profile error).
+This description applies to model-based mode (stages with a zero cutoff delta). With Profile On, the firmware executes the physical model coefficients. The `cutoff_reference` table in TOML is reference information. The measured disk temperature corrects the hidden heater-temperature estimate, and the predicted maximum after power cutoff is computed numerically. The average-power controller accounts for thermal losses, setpoint error and the estimated heater temperature. Slow, bounded integral correction operates near the target. A predicted overshoot above the target by the configurable `coast_allowance_c` (default 2 °C) forces power to zero. Each PWM window energizes the heater for the computed number of 250 ms intervals and carries fractional remainder into the next window. Empty windows are possible at low power. The PWM period is used in both model-based mode and nonzero-cutoff mode. There is a 30-second observation interval with the output off after initialization. Raw readings continue to determine faults independently of the estimator. The CSV retained its 16 fields, including fault code 4 (Profile error).
 
 ## Interface for the newer GUI
 

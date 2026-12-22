@@ -17,7 +17,7 @@ HT1 INFO id
 HT1 CAPS id protocol schema min_c max_c trip_c channels programs steps name_len rx_limit tx_limit lease_min_ms lease_max_ms features config_capacity config_base_bytes program_bytes step_bytes
 ```
 
-Current values: `3 3 50 250 300 2 24 86 12 192 160 1000 10000 255 1024 130 26 10`.
+Current values: `5 5 50 250 300 2 24 86 12 192 160 1000 10000 255 1024 130 26 10`.
 
 Feature bits: 1 state, 2 diagnostics, 4 atomic configuration, 8 RAM, 16 control, 32 link monitoring, 64 control tuning, 128 compact program library and stages. programs=24 and steps=86 are mathematical maxima for the available capacity. All configurations fitting within the shared 1024-byte budget are permitted.
 
@@ -49,16 +49,22 @@ The RAM draft expires after 120 seconds of inactivity. The active configuration 
 
 ### Stage and program fields
 
-Stage fields: target_c=50–250 °C, hold_min=0–999 (0 is indefinite and allowed only in the final stage), max_power_pct=1–100, ramp_cutoff_delta_c=0–200 °C, approach_power_pct=0..max_power_pct. A zero ramp delta disables the separate temperature threshold. The threshold equals the target minus the delta. With a nonzero delta, the controller requests the fixed ramp power below that threshold (continuous heating at 100%), then starts fixed-duty PWM at the threshold using approach_power_pct. At the target heating switches off and resumes 2 °C below target. Explicit stages use measured temperature and a wall-clock PWM period; delta=0 uses model-based control and the coast allowance. Ramp resumes 2 °C below the threshold, including during reheating. approach_power_pct=0 completely disables heating after the threshold until cooling below that hysteresis band. A large delta may prevent the target from being reached. The explicit duty is programmed directly; model-based mode uses 250 ms power packets.
+Stage fields: target_c=50–250 °C, hold_min=0–999 (0 is indefinite and allowed only in the final stage), max_power_pct=1–100, ramp_cutoff_delta_c=0–200 °C, approach_power_pct=0..max_power_pct. A zero ramp delta disables the separate temperature threshold. The threshold equals the target minus the delta. With a nonzero delta, the controller requests the fixed ramp power below that threshold (continuous heating at 100%), then starts nominal-duty PWM at the threshold using approach_power_pct, adjusted by the integral correction when enabled. At the target heating switches off and resumes 2 °C below target. Explicit stages use measured temperature and a wall-clock PWM period; delta=0 uses model-based control and the coast allowance. Ramp resumes 2 °C below the threshold, including during reheating. approach_power_pct=0 completely disables heating after the threshold until cooling below that hysteresis band. A large delta may prevent the target from being reached. The explicit duty is programmed directly; model-based mode uses 250 ms power packets.
 
 Program fields: channel=1/2, pwm_period_s=1–10, heater_response_s=5–120 (default 15, inner controller response time), integral_time_s=0–3600 (default 300; 0 disables and resets correction), coast_quarters=0–40 quarter degrees Celsius (default 8, called coast_allowance_c in °C in TOML/GUI). The physical model is shared by all programs on a channel. Library validation requires enabled valid models for the channels in use. Manual uses the original settings. Changing stages resets the controller while retaining the stored-heat estimate. The active stage trip_c is an absolute measured-temperature limit, greater than its target and at most 300 °C (default 300). LCD/sensor checks and STOP remain active.
 
-For a nonzero cutoff delta, `integral_time_s` also adjusts approach power using
-fresh measurements within ±5 °C of target. A 1 °C error sustained for this time
-changes duty by one percentage point. Correction is clamped to ±10 points and
-total power to 0 through ramp power, and resets on stop or stage change. Zero
-approach power remains off. Integral adjustments retain the PWM window phase.
-`heater_response_s` and `coast_quarters` apply only to zero-delta model mode.
+For a nonzero cutoff delta, `integral_time_s` (0–3600 s, default 300) also adjusts
+the approach power. In the approach phase, fresh measurements within ±5 °C of the
+target accumulate: a 1 °C error sustained for this time changes the duty by one
+percentage point (not by one percent of the previous power). The correction is
+clamped to ±10 points and the total power to the range 0 through ramp power;
+beyond these limits the integrator does not accumulate. A single measurement is
+not integrated more than once, and gaps longer than one second are not counted.
+Resetting the model estimator neither clears this correction nor breaks the PWM
+window. The correction resets on stop, fault and stage change and is kept during
+reheating within the same stage. Zero approach power remains off. Integral
+adjustments retain the PWM window phase. `heater_response_s` and `coast_quarters`
+apply only to zero-delta model mode.
 
 ## Reading, selecting and saving
 
@@ -115,7 +121,7 @@ HT1 STATE id running run_sequence run_session last_session mode lease_left_ms se
 - `phase` is 0 stopped, 1 approaching target, 2 in the holding band, 3 hold paused, 4 completed, or 5 fault (including LCD).
 - `hold_ms` is accumulated holding time, excluding warm-up and pauses.
 - `remaining_ms=4294967295` indicates an indefinite final stage or Manual.
-- `fault` uses 0..5, including the LCD fault at 5. `fault_channel` is 0/1/2.
+- `fault` uses 0..6: 0 none, 1 sensor, 2 overtemperature, 3 flash save, 4 invalid model/setpoint, 5 LCD, 6 watchdog. `fault_channel` is 0/1/2.
 - `stop_reason` is 0 none, 1 local stop, 2 remote stop, 3 completion, 4 fault, or 5 link timeout.
 
 ```text
