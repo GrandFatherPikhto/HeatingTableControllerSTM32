@@ -1,4 +1,4 @@
-# Интерфейс GUI → STM32: HT1 v3, схема набора 3
+# Интерфейс GUI → STM32: HT1 v5, схема набора 5
 
 *Read in English: [CONTROL_INTERFACE.md](CONTROL_INTERFACE.md)*
 
@@ -48,7 +48,7 @@ HT1 CBEGIN id token 3 program_count expected_revision
 HT1 CSET id token h1_enable h1_minutes h1_target h1_lead h1_pwm h2_enable h2_minutes h2_target h2_lead h2_pwm sound data_output
 HT1 CMODEL id token channel enabled tag p0 p1 p2 p3 p4 p5 p6 p7 p8 p9
 HT1 CPROG id token slot name channel pwm_period_s step_count heater_response_s integral_time_s coast_quarters
-HT1 CSTEP id token slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct
+HT1 CSTEP id token slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct trip_c
 HT1 CCHECK id token
 HT1 DRAFT id token hash received_mask
 HT1 CAPPLY id token expected_hash
@@ -78,11 +78,13 @@ CSTATE; CABORT не является откатом уже применённо�
 Ступень: target_c=50–250 °C; hold_min=0–999 (0 — бесконечная, только последняя);
 max_power_pct=1–100; ramp_cutoff_delta_c=0–200 °C;
 approach_power_pct=0..max_power_pct. Отступ 0 отключает отдельный температурный
-порог. Порог равен цели минус отступ; выше него действует предел мощности подхода,
+порог. Порог равен цели минус отступ. При ненулевом отступе до порога регулятор
+запрашивает фиксированную мощность разгона (при 100% непрерывное включение),
+после порога включает ШИМ с заданным заполнением мощности подхода. При уставке нагрев отключается и возобновляется при охлаждении на 2 °C.
+Аварийное отключение выполняется по измеренной температуре. При нулевом отступе действует модельный регулятор;
 возврат к разгону — ниже порога на 2 °C. Это работает и при догреве.
 approach_power_pct=0 полностью выключает нагрев после порога до такого охлаждения;
-при большом отступе цель может не достигаться. Пределы относятся к запрошенной
-средней мощности; физический выход пакетный с шагом 250 мс.
+при большом отступе цель может не достигаться. Заполнение явного ШИМ задано программой, модельный режим использует пакеты по 250 мс.
 
 Программа: channel=1/2; pwm_period_s=1–10;
 heater_response_s=5–120 (default 15, внутренний регулятор, не время разгона);
@@ -90,8 +92,7 @@ integral_time_s=0–3600 (default 300, 0 выключает/обнуляет к�
 coast_quarters=0–40 четвертей °C (default 8, в TOML/GUI coast_allowance_c в °C).
 Физическая модель общая для канала. Библиотека проверяется с включёнными моделями
 для используемых каналов. Manual использует исходные параметры. Смена ступени
-сбрасывает регулятор, сохраняя оценку накопленного тепла. Аварийные 300 °C,
-проверки LCD/датчика и STOP не редактируются настройками программ.
+сбрасывает регулятор, сохраняя оценку накопленного тепла. Аварийная температура trip_c задаётся для каждой ступени (выше её уставки, до 300 °C, по умолчанию 300 °C). Проверки LCD/датчика и STOP действуют всегда.
 
 ## Чтение, выбор и сохранение
 
@@ -101,7 +102,7 @@ HT1 PBANK id count selected
 HT1 PGET id slot
 HT1 PROGRAM id slot name channel pwm_period_s step_count heater_response_s integral_time_s coast_quarters
 HT1 SGET id slot step
-HT1 STEP id slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct
+HT1 STEP id slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct trip_c
 ```
 
 GET2 читает обычные настройки обоих каналов, MGET — модели (формат прежний).
@@ -121,20 +122,20 @@ CRESTORE восстанавливает сохранённый. Требуют �
 также остаются в RAM. Старые SET/MSET доступны для обычных настроек, но в режиме
 RAM возвращают RAM, чтобы не обещать запись во flash.
 
-## Flash v9 и CRC32
+## Flash v11 и CRC32
 
 Две страницы 0x0800F800 / 0x0800FC00 по 1024 байта чередуются. Вторая страница —
-предыдущая запись для восстановления при оборванном сохранении. Миграции нет.
+предыдущая запись для восстановления при оборванном сохранении. Flash v9 читается с trip_c = 300 °C для каждой ступени; v10 переносит общий порог программы во все её ступени. Более старые версии требуют повторной загрузки.
 
 | Полуслова | Содержимое |
 |---|---|
-| 0, 1 | версия 9, sequence |
+| 0, 1 | версия 11, sequence |
 | 2 | фактическая длина записи в полусловах, включая CRC16/commit |
 | 3, 4 | sound, data_output |
 | 5, 6 | число программ, выбранная программа |
 | 7..16 | по 5 полуслов настроек каждого канала |
 | 17..62 | по 23 полуслова модели каждого канала: enabled, tag low/high, p0..p9 low/high |
-| с 63 | программы: 7 полуслов имени (14 байт с нулём), channel, pwm, step_count, heater_response_s, integral_time_s, coast_quarters; затем её ступени по 5 полуслов |
+| с 63 | программы: 7 полуслов имени (14 байт с нулём), channel, pwm, step_count, heater_response_s, integral_time_s, coast_quarters; затем её ступени по 5 полуслов (младший байт первого слова — цель, старший — 300 - trip_c) |
 | предпоследнее, последнее | CRC16 всей записи до CRC16; commit 0x4854, записывается последним |
 
 Размер полного набора: **130 + 26 × число программ + 10 × суммарное число ступеней**
@@ -244,3 +245,5 @@ CRC/FORMAT/RANGE/BUSY/STATE/FLASH — ошибочный кадр/парамет
 или ступень; STALE — изменились revision/hash; HASH — CRC32 не совпал;
 MEMORY — превышена вместимость; SESSION — неверный сеанс; RAM — старый
 изменяющий путь запрещён для RAM-набора. STOP остаётся доступен при аварии.
+
+Поле каждой ступени `trip_c` задаёт аварийное отключение по измеренной температуре выбранного канала в °C. По умолчанию 300; значение должно превышать уставку данной ступени и не быть выше 300. Поле доступно в таблице ступеней GUI, передаётся по USART и сохраняется во flash. После перезапуска watchdog LCD показывает `Watchdog reset`.

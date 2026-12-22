@@ -33,7 +33,7 @@ class ProgramTests(unittest.TestCase):
         for key, value in (("channel", 0), ("channel", True), ("pwm_period_s", 0)):
             p = program(); p[key] = value; bad.append([p])
         for key, value in (("target_c", 49), ("target_c", 251), ("hold_min", 0),
-                           ("hold_min", -1), ("hold_min", True), ("hold_min", 1.5)):
+                           ("trip_c", 60), ("trip_c", 301), ("trip_c", True), ("hold_min", -1), ("hold_min", True), ("hold_min", 1.5)):
             p = program(); p["steps"][0][key] = value; bad.append([p])
         bad.extend(([program(), program()], [program()] * 9))
         for programs in bad:
@@ -41,6 +41,39 @@ class ProgramTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     link.upload_profile(None, {"version": 1, "programs": programs})
                 exchange.assert_not_called()
+
+    def test_step_reply_contains_trip_temperature(self):
+        reply = "HT1 STEP 123 1 2 160 15 100 20 30 180".split()
+        self.assertEqual(link.decode_reply("SGET", reply), [1, 2, 160, 15, 100, 20, 30, 180])
+
+    def test_legacy_program_trip_migrates_into_each_stage(self):
+        text = """version = 1
+[[programs]]
+name = "Metall160"
+trip_c = 200
+
+[[programs.steps]]
+target_c = 60 # drying
+hold_min = 15
+
+[[programs.steps]]
+target_c = 160
+hold_min = 15
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "programs.toml"
+            path.write_text(text, encoding="utf-8")
+            config = OvenConfig.load(path)
+            program = config.programs[0]
+            self.assertEqual([step.trip_c for step in program.steps], [200, 200])
+            program.steps[0].trip_c = 90
+            config.save()
+            stored = load_profile(path)["programs"][0]
+            self.assertNotIn("trip_c", stored)
+            self.assertEqual([step["trip_c"] for step in stored["steps"]], [90, 200])
+            self.assertIn("# drying", path.read_text(encoding="utf-8"))
+            self.assertEqual(link.bundle_crc(config.upload_profile()),
+                             link.bundle_crc(OvenConfig.load(path).upload_profile()))
 
     def test_program_capability_precedes_settings_writes(self):
         with patch.object(link, "exchange", side_effect=TimeoutError("no programs")) as exchange:

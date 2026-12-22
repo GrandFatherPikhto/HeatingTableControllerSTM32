@@ -129,6 +129,13 @@ void board_init(void)
     encoder_ready = true;
 }
 
+bool watchdog_reset_detected(void)
+{
+    bool reset = (RCC->CSR & RCC_CSR_IWDGRSTF) != 0;
+    RCC->CSR |= RCC_CSR_RMVF;
+    return reset;
+}
+
 void watchdog_start(void)
 {
     IWDG->KR = 0xCCCC;

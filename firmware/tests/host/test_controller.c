@@ -20,6 +20,7 @@ static uint32_t test_clock_ms = 1000;
 static bool test_buzzer_on;
 uint32_t HAL_GetTick(void) { return test_clock_ms; }
 void board_init(void) {}
+bool watchdog_reset_detected(void) { return false; }
 void watchdog_start(void) {}
 void watchdog_feed(void) {}
 int serial_read(void) { return incoming && *incoming ? (uint8_t)*incoming++ : -1; }
@@ -441,11 +442,11 @@ static void test_model_control(void)
     regulate();
     assert(!running && fault == OVERHEAT && !energized[0] && !energized[1]);
     ModelState state = {0};
-    for (unsigned i = 0; i < 128; ++i) model_update(&state, &models[0], 100*4, 0, i*250, false);
+    for (unsigned i = 0; i < 128; ++i) model_update(&state, &models[0], 100*4, 0, i*250, false, true);
     assert(state.reliable);
-    model_update(&state, &models[0], 70*4, 0, 32000, false);
+    model_update(&state, &models[0], 70*4, 0, 32000, false, true);
     assert(!state.reliable);
-    for (unsigned i = 129; i < 135; ++i) model_update(&state, &models[0], 100*4, 0, i*250, false);
+    for (unsigned i = 129; i < 135; ++i) model_update(&state, &models[0], 100*4, 0, i*250, false, true);
     assert(state.reliable);
     memset(models, 0, sizeof models);
     fault = NO_FAULT;
@@ -529,7 +530,7 @@ static void test_model_closed_loop(void)
             double noise = noisy ? ((int)((noise_state >> 16) % 7) - 3) * .25 : 0;
             temperature[0] = (int)((d+noise)*4 + .5);
             model_update(&model_states[0], &models[0], temperature[0], 0,
-                         sample*250, energized[0]);
+                         sample*250, energized[0], true);
             regulate();
             assert(running && fault == NO_FAULT);
             if (energized[0] != previous_output) ++switches;
@@ -575,7 +576,7 @@ static void seed_program(ProgramBank *b, unsigned slot, const char *name, unsign
     memcpy(p.tuning.value, tuning_values(NULL), sizeof p.tuning.value);
     assert(program_allocate(b, slot, &p));
     for (unsigned j=0; j<steps; ++j)
-        b->steps[b->items[slot].first_step+j] = (ProgramStep){80, 1, 100, 0, 20};
+        b->steps[b->items[slot].first_step+j] = (ProgramStep){80, 1, 100, 0, 20, TRIP_C};
 }
 static void test_programs(void)
 {
@@ -608,8 +609,12 @@ static void test_programs(void)
     assert(model_states[0].approaching && model_states[0].power_permille<=100);
     program_stage=1; model_control_reset(&model_states[0]); model_states[0].sampled_ms+=250;
     regulate();
-    assert(!model_states[0].approaching && model_states[0].power_permille>100);
+    assert(!model_states[0].approaching && model_states[0].power_permille == 1000 && energized[0]);
     program_stage=0; temperature[0]=320;
+    program_bank.steps[0].trip_c=90;
+    temperature[0]=359; assert(temperature_fault(0)==NO_FAULT);
+    temperature[0]=360; assert(temperature_fault(0)==OVERHEAT);
+    temperature[0]=320;
 
     for (unsigned i=0; i<6; ++i) {
         program_previous_band=true; program_hold_ms=60000;
@@ -624,35 +629,53 @@ static void test_temperature_tuning(void)
 {
     ThermalModel m = test_model();
     m.value[M_MIN_TARGET] = 200;
-    ControlTuning tuning = {{100, 30, 20, 15, 0, 0}};
-    ModelState s = {0};
-    s.reliable = true;
-    s.disk = s.feedback_disk = s.last_raw = 49.75f;
-    s.heater = 50; s.peak_quarters = 200;
-    s.sampled_ms = 250;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(!s.approaching && s.power_permille > 200);
-    s.last_raw = 50; s.sampled_ms += 250;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(s.approaching && s.power_permille <= 200);
-    s.last_raw = 49; s.sampled_ms += 250;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(s.approaching); /* Two-degree hysteresis, no chatter. */
-    s.last_raw = 47.75f; s.sampled_ms += 250;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(!s.approaching && s.power_permille > 200); /* Reheat. */
-    s.last_raw = 50; s.sampled_ms += 250;
-    tuning.value[T_APPROACH_POWER] = 0;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(s.approaching && !s.drive && !s.power_permille);
-    tuning.value[T_APPROACH_POWER] = 20;
-    s.last_raw = 40; s.sampled_ms += 250;
-    s.peak_quarters = 321; /* Raw disk is low, but stored heat predicts excess. */
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(!s.drive && !s.power_permille);
-    s.peak_quarters = 200; s.integral_rate = .05f; s.sampled_ms += 250;
-    model_power_output_tuned(&s, &m, 80, 2, &tuning);
-    assert(s.integral_rate == 0); /* I=Off clears its stored correction. */
+    program_bank = (ProgramBank){0};
+    program_bank.count = program_bank.selected = 1;
+    seed_program(&program_bank, 0, "Sold_180", 1);
+    program_bank.steps[0] = (ProgramStep){180, 0, 100, 10, 30, 200};
+    models[0] = m;
+    fault = NO_FAULT;
+    temperature[0] = 40 * 4;
+    test_clock_ms = 1000;
+    start();
+    assert(running);
+    regulate();
+    assert(energized[0] && model_states[0].power_permille == 1000);
+    temperature[0] = 170 * 4 - 1;
+    test_clock_ms += 1250;
+    regulate();
+    assert(energized[0]);
+    temperature[0] = 170 * 4;
+    uint32_t cutoff_ms = test_clock_ms;
+    unsigned on_ms = 0;
+    for (unsigned tick = 0; tick < 10000; ++tick) {
+        test_clock_ms = cutoff_ms + tick;
+        /* A model reset cannot affect PWM timing, even with a stale forecast. */
+        if (tick % 250 == 0) model_control_reset(&model_states[0]);
+        model_states[0].peak_quarters = TRIP_C * 4;
+        regulate();
+        assert(running && model_states[0].power_permille == 300);
+        on_ms += energized[0];
+    }
+    assert(on_ms == 3000);
+    temperature[0] = 180 * 4;
+    regulate();
+    assert(running && !energized[0] && model_states[0].power_permille == 0);
+    temperature[0] = 179 * 4;
+    regulate();
+    assert(!energized[0]);
+    temperature[0] = 178 * 4;
+    regulate();
+    assert(model_states[0].power_permille == 300);
+    temperature[0] = 167 * 4;
+    regulate();
+    assert(energized[0] && model_states[0].power_permille == 1000);
+    temperature[0] = 200 * 4;
+    regulate();
+    assert(!running && fault == OVERHEAT && !energized[0]);
+    fault = NO_FAULT;
+    memset(&program_bank, 0, sizeof program_bank);
+    memset(models, 0, sizeof models);
 
     HeaterSettings h[2]={{0,0,80,0,2},{0,0,100,0,2}};
     ThermalModel models[2]={m,{0}};
@@ -663,10 +686,20 @@ static void test_temperature_tuning(void)
     uint32_t tuned=settings_fingerprint(h,true,true,models,&b);
     assert(initial!=tuned);
     uint16_t record[WORDS]; bool sound,data;
-    assert(encode_record(record,h,true,true,models,&b) && record[0]==9);
+    assert(encode_record(record,h,true,true,models,&b) && record[0]==11);
     assert(decode(record,h,&sound,&data,models,&decoded));
     assert(decoded.steps[0].ramp_cutoff_delta_c==30 && decoded.steps[0].approach_power_pct==12);
     assert(settings_fingerprint(h,sound,data,models,&decoded)==tuned);
+    record[0]=9; record[record[2]-2]=checksum(record,record[2]-2);
+    assert(decode(record,h,&sound,&data,models,&decoded) && decoded.steps[0].trip_c==TRIP_C);
+    record[0]=10; record[RECORD_PREFIX+6] |= (TRIP_C-90)<<8;
+    record[record[2]-2]=checksum(record,record[2]-2);
+    assert(decode(record,h,&sound,&data,models,&decoded) && decoded.steps[0].trip_c==90);
+    b.steps[0].trip_c=90;
+    assert(settings_fingerprint(h,true,true,models,&b)!=tuned);
+    assert(encode_record(record,h,true,true,models,&b));
+    assert(decode(record,h,&sound,&data,models,&decoded) && decoded.steps[0].trip_c==90);
+    b.steps[0].trip_c=80; assert(!programs_valid(&b));
     record[2]=WORDS+1; assert(!decode(record,h,&sound,&data,models,&decoded));
 }
 
@@ -771,10 +804,11 @@ static void test_home_temperature(void)
     selection = 0;
     settings[0].enabled = 0;
     draw(10000);
-    assert(!strncmp(desired[1], "H1 100.00C Off", 14));
+    assert(!strncmp(desired[1], "Heaters Off", 11));
 
+    program_bank.count = 1;
     seed_program(&program_bank, 0, "H2Test", 1);
-    program_bank.count = program_bank.selected = 1;
+    program_bank.selected = 1;
     program_bank.items[0].channel = 2;
     temperature[1] = 480;
     draw(0);
@@ -869,5 +903,5 @@ int main(int argc, char **argv)
     test_encoder();
     test_home_temperature();
     test_start_beeps();
-    puts("PASS: packed settings v9, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure, queued encoder/bounce/foreground stalls");
+    puts("PASS: packed settings v11, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure, queued encoder/bounce/foreground stalls");
 }

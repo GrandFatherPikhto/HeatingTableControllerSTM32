@@ -28,7 +28,7 @@ typedef struct { uint16_t value[TUNING_PARAMETERS]; } ControlTuning;
 const uint16_t *tuning_values(const ControlTuning *tuning);
 bool tuning_valid(const ControlTuning *tuning);
 typedef struct {
-    uint16_t degrees, minutes, max_power_pct, ramp_cutoff_delta_c, approach_power_pct;
+    uint16_t degrees, minutes, max_power_pct, ramp_cutoff_delta_c, approach_power_pct, trip_c;
 } ProgramStep;
 typedef struct {
     char name[PROGRAM_NAME + 1];
@@ -59,7 +59,7 @@ typedef struct {
     uint16_t enabled;
 } ThermalModel;
 
-enum { CONTROL_PROTOCOL = 3, CONFIGURATION_SCHEMA = 3 };
+enum { CONTROL_PROTOCOL = 5, CONFIGURATION_SCHEMA = 5 };
 typedef struct {
     HeaterSettings heaters[HEATER_COUNT];
     ThermalModel models[HEATER_COUNT];
@@ -84,13 +84,13 @@ typedef struct {
 bool model_valid(const ThermalModel *model);
 bool model_target_valid(const ThermalModel *model, unsigned target_c);
 void model_update(ModelState *state, const ThermalModel *model, int temperature_quarters,
-                  int32_t rate, uint32_t now, bool output);
+                  int32_t rate, uint32_t now, bool output, bool forecast);
 void model_control_reset(ModelState *state);
 bool model_power_output(ModelState *state, const ThermalModel *model, unsigned target_c,
                         unsigned pwm_period_s);
 
-bool model_power_output_tuned(ModelState *state, const ThermalModel *model, unsigned target_c,
-                              unsigned pwm_period_s, const ControlTuning *tuning);
+bool model_power_output_tuned(ModelState *state, const ThermalModel *model, int raw_quarters,
+                              unsigned target_c, unsigned pwm_period_s, const ControlTuning *tuning);
 
 void settings_load(HeaterSettings settings[HEATER_COUNT], bool *sound, bool *data_output,
                    ThermalModel models[HEATER_COUNT]);
@@ -98,6 +98,7 @@ bool settings_save(const HeaterSettings settings[HEATER_COUNT], bool sound, bool
                    const ThermalModel models[HEATER_COUNT]);
 
 void board_init(void);
+bool watchdog_reset_detected(void);
 void watchdog_start(void);
 void watchdog_feed(void);
 void heater_write(unsigned channel, bool on);

@@ -649,8 +649,12 @@ id = "e50f0c99-6275-4412-9e80-1c231ba34f17"
 target_c = 80
 hold_min = 0 # 0 = бесконечно; только последняя ступень.
 max_power_pct = 100
-ramp_cutoff_delta_c = 40
-approach_power_pct = 10
+ramp_cutoff_delta_c = 50
+approach_power_pct = 30
+trip_c = 300
+
+
+
 
 
 
@@ -672,6 +676,10 @@ hold_min = 0 # 0 = бесконечно; только последняя сту�
 max_power_pct = 100
 ramp_cutoff_delta_c = 0
 approach_power_pct = 20
+trip_c = 300
+
+
+
 
 
 
@@ -696,6 +704,10 @@ hold_min = 0 # 0 = бесконечно; только последняя сту�
 max_power_pct = 100
 ramp_cutoff_delta_c = 10
 approach_power_pct = 40
+trip_c = 300
+
+
+
 
 
 
@@ -720,6 +732,10 @@ hold_min = 15 # Минуты внутри полосы ±2 C; разгон не 
 max_power_pct = 100
 ramp_cutoff_delta_c = 20
 approach_power_pct = 20
+trip_c = 300
+
+
+
 
 
 
@@ -738,6 +754,10 @@ hold_min = 15 # Минуты внутри полосы ±2 C; разгон не 
 max_power_pct = 100
 ramp_cutoff_delta_c = 20
 approach_power_pct = 20
+trip_c = 300
+
+
+
 
 
 
@@ -756,8 +776,12 @@ pwm_period_s = 2
 target_c = 180
 hold_min = 0
 max_power_pct = 100
-ramp_cutoff_delta_c = 10
+ramp_cutoff_delta_c = 30
 approach_power_pct = 30
+trip_c = 300
+
+
+
 
 
 
@@ -776,6 +800,10 @@ hold_min = 0
 max_power_pct = 100
 ramp_cutoff_delta_c = 20
 approach_power_pct = 20
+trip_c = 300
+
+
+
 
 [[programs]]
 id = "dfa069bf-fb43-4b05-bfac-d4811c650ac8"
@@ -789,6 +817,10 @@ hold_min = 0
 max_power_pct = 100
 ramp_cutoff_delta_c = 10
 approach_power_pct = 20
+trip_c = 300
+
+
+
 
 [[programs]]
 id = "4e315abb-21f3-46d7-a8ab-31a91128674d"
@@ -802,3 +834,4 @@ hold_min = 0
 max_power_pct = 100
 ramp_cutoff_delta_c = 10
 approach_power_pct = 20
+trip_c = 300

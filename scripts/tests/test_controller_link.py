@@ -301,7 +301,7 @@ class DiagStream:
 class ControlSemanticsTests(unittest.TestCase):
     state = {"revision": 1, "active_hash": 0, "saved_hash": 0, "dirty": 0,
              "ram": 0, "token": 0, "received_mask": 0}
-    caps = {"protocol": 3, "schema": 3, "features": 255}
+    caps = {"protocol": 5, "schema": 5, "features": 255}
 
     def test_stop_is_sent_before_any_read(self):
         calls = []
@@ -517,9 +517,9 @@ class FirmwareProtocolTests(unittest.TestCase):
                     self.assertEqual(link.read_profile(bridge, include_programs=True), config)
                     # Incomplete atomic staging leaves the active library intact.
                     revision = link.config_state(bridge)["revision"]
-                    link.exchange(bridge, "CBEGIN", [555, 3, 2, revision])
+                    link.exchange(bridge, "CBEGIN", [555, 5, 2, revision])
                     link.exchange(bridge, "CPROG", [555, 1, "Partial", 1, 2, 1, 15, 300, 8])
-                    link.exchange(bridge, "CSTEP", [555, 1, 1, 80, 0, 100, 0, 20])
+                    link.exchange(bridge, "CSTEP", [555, 1, 1, 80, 0, 100, 0, 20, 300])
                     with self.assertRaisesRegex(RuntimeError, "не все"):
                         link.exchange(bridge, "CCHECK", [555])
                     link.exchange(bridge, "CABORT", [555])

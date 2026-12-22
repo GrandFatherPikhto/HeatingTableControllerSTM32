@@ -38,12 +38,12 @@ The controller supports two ways to compensate for this:
 
 Each temperature stage in a heating program has its own ramp and approach parameters:
 
-1. **Ramp power** sets the maximum permitted power during the initial warm-up, up to 100%.
-2. **Ramp cutoff delta** specifies how far below the target the regulator switches to the approach phase. A zero delta disables the separate threshold. The predicted thermal overshoot can cause a power reduction or complete cutoff even earlier.
-3. **Approach power** limits the power near the setpoint. The controller uses low-frequency time-proportional PWM to adjust average power as it approaches and maintains the target. The PWM window is 1–10 seconds (2 seconds by default), with 250 ms power packets.
+1. **Ramp power** sets the fixed requested power before a nonzero cutoff delta is reached. At 100%, the heater stays continuously on while permitted by the protections.
+2. **Ramp cutoff delta** specifies how far below the target the regulator switches to the approach phase. A zero delta enables model-based regulation throughout the ramp. With a nonzero delta, the ramp follows its configured power until the measured temperature reaches the cutoff. At the cutoff the programmed PWM duty starts.
+3. **Approach power** specifies the fixed PWM duty below the target after the cutoff. At the target heating switches off and resumes 2 °C below it. The PWM window is 1–10 seconds (2 seconds by default).
 4. **Hold time** starts accumulating once the measured temperature is within ±2 °C of the target and pauses outside that band. The final stage can hold indefinitely.
 
-For example, the included `Photo_80` program for the calibrated aluminium-disk heater allows up to 100% power during warm-up to 40 °C, limits approach power to 10% from that point, and maintains 80 °C with a 2-second PWM window. These are equipment-specific maximum power settings. The model can reduce the actual power below them whenever the predicted temperature peak requires it.
+For example, the included `Photo_80` program for the calibrated aluminium-disk heater requests continuous 100% power during warm-up to 40 °C, then uses fixed 10% PWM to approach 80 °C with a 2-second window. The program trip temperature is checked against the measured temperature. At the target the output switches off.
 
 ### Profiles and heating programs
 
@@ -109,18 +109,18 @@ For uploading a complete saved profile without the GUI, from `scripts/` run:
 .\.venv\Scripts\python.exe upload_profile.py profiles/aluminium-disk-447g-programs.toml --port COM3
 ```
 
-On Linux/macOS, use `.venv/bin/python` and the appropriate serial port. The port is optional when it can be taken from the profile or detected automatically. The uploader uses the same HT1 v3 atomic configuration transaction as the GUI, writes the entire configuration to flash and verifies it by readback. It leaves heating stopped. A profile must describe both channels. If it has no program library, the upload stores an empty library.
+On Linux/macOS, use `.venv/bin/python` and the appropriate serial port. The port is optional when it can be taken from the profile or detected automatically. The uploader uses the same HT1 v5 atomic configuration transaction as the GUI, writes the entire configuration to flash and verifies it by readback. It leaves heating stopped. A profile must describe both channels. If it has no program library, the upload stores an empty library.
 
 ### Upload a program or run a test from the GUI
 
 1. Connect the 3.3 V USB–UART adapter to J3 (controller TX → adapter RX, controller RX ← adapter TX, common GND). Set the port and baud rate to 115200 and connect to the controller.
 2. Open an existing TOML configuration or create one in the GUI. Select the heater channel and its thermal model, then create or edit a named program in the program tree on the left.
-3. For a test run, create a separate program or copy an existing one. Set the stage temperature, hold time, ramp power, ramp cutoff delta and approach power. The GUI can apply this experimental configuration in RAM.
+3. For a test run, create a separate program or copy an existing one. Set the stage temperature, hold time, ramp power, ramp cutoff delta, approach power and emergency temperature. The GUI can apply this experimental configuration in RAM.
 4. Click **Start selected program** (`Запустить выбранную`). The GUI checks the configuration and uploads it to RAM when necessary, selects the program, and starts the session. Live plots show measured temperatures and target curves, and the status bar shows output states.
 5. Stop the test using **Stop** (`Стоп`) or the controller button. Leave telemetry recording during the subsequent temperature rise and cooldown when evaluating thermal inertia. CSV records can be used by the calibration tools to estimate the thermal parameters and verify the model on a separate run.
 6. When the configuration is ready, save the TOML file on the PC and use **Save all profiles to flash** (`Сохранить все профили во flash`) to store the complete configuration in the controller. The program can then run from the local menu.
 
-Programs run autonomously in the STM32. Closing the GUI or disconnecting USB during a normal run leaves the heating session active. The GUI and firmware must use matching HT1 v3 / schema 3 / flash v9 versions.
+Programs run autonomously in the STM32. Closing the GUI or disconnecting USB during a normal run leaves the heating session active. The GUI and firmware must use matching HT1 v5 / schema 5 / flash v11 versions.
 
 An [example profile](scripts/profiles/oven-template.toml) and a [program library for the calibrated aluminium-disk heater](scripts/profiles/aluminium-disk-447g-programs.toml) are included.
 

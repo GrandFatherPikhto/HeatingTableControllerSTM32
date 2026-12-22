@@ -83,7 +83,7 @@ static int coast_peak(const Physics *p, float heater, float disk)
 }
 
 void model_update(ModelState *s, const ThermalModel *m, int temperature_quarters,
-                  int32_t rate, uint32_t now, bool output)
+                  int32_t rate, uint32_t now, bool output, bool forecast)
 {
     if (!m->enabled || !model_valid(m) || temperature_quarters < 0) {
         s->initialized = s->reliable = false;
@@ -115,7 +115,7 @@ void model_update(ModelState *s, const ThermalModel *m, int temperature_quarters
         return;
     }
     /* Reject gross sensor jumps in the observer only. Raw temperature still trips
-     * protection immediately in main.c; heating is held off until readings settle. */
+     * protection immediately in main.c; model-based heating waits until readings settle. */
     float limit = 2 + 4 * p.p / p.cd * dt;
     if (absolute(raw - s->last_raw) > limit) {
         s->good_samples = 0;
@@ -134,8 +134,8 @@ void model_update(ModelState *s, const ThermalModel *m, int temperature_quarters
     if (s->heater < p.ambient) s->heater = p.ambient;
     if (s->heater > 1500) s->heater = 1500;
     if (s->good_samples < 4) ++s->good_samples;
-    s->peak_quarters = coast_peak(&p, s->heater, raw);
-    /* Observe with output off after boot/model replacement, including warm starts.
+    s->peak_quarters = forecast ? coast_peak(&p, s->heater, raw) : -1;
+    /* Establish a reliable observer after boot/model replacement, including warm starts.
      * A single disk reading cannot reveal the hidden heater's stored energy. */
     s->reliable = now - s->initialized_ms >= 30000 && s->good_samples >= 4
         && s->peak_quarters >= temperature_quarters;
@@ -162,20 +162,27 @@ static float requested_power(const Physics *p, const ModelState *s, float target
 
 bool model_power_output(ModelState *s, const ThermalModel *m, unsigned target_c, unsigned pwm_period_s)
 {
-    return model_power_output_tuned(s, m, target_c, pwm_period_s, NULL);
+    return model_power_output_tuned(s, m, (int)(s->last_raw * 4), target_c, pwm_period_s, NULL);
 }
 
-bool model_power_output_tuned(ModelState *s, const ThermalModel *m, unsigned target_c,
-                              unsigned pwm_period_s, const ControlTuning *tuning)
+bool model_power_output_tuned(ModelState *s, const ThermalModel *m, int raw_quarters,
+                              unsigned target_c, unsigned pwm_period_s, const ControlTuning *tuning)
 {
     const uint16_t *t = tuning_values(tuning);
-    if (!s->reliable || !m->enabled || !model_valid(m) || !model_target_valid(m, target_c)
+    if (raw_quarters < 0 || raw_quarters >= TRIP_C * 4 || !m->enabled
+            || !model_valid(m) || !model_target_valid(m, target_c)
             || pwm_period_s < 1 || pwm_period_s > MAX_PWM_PERIOD_S || !tuning_valid(tuning)) {
         model_control_reset(s);
         return false;
     }
-    /* main.c may call regulate many times per sample; a packet must not advance
-     * or integrate the same measurement twice. Transitions stay on sample edges. */
+
+    if (!s->reliable) {
+        model_control_reset(s);
+        return false;
+    }
+
+    /* Model-based mode advances once per processed sensor sample. Explicit
+     * temperature/power stages are handled by the wall-clock PWM in main.c. */
     if (s->control_seen && s->control_sample_ms == s->sampled_ms) return s->drive;
     unsigned window_packets = pwm_period_s * 1000 / POWER_PACKET_MS;
     if (!s->control_seen) s->pwm_slot = window_packets - 1;
@@ -183,12 +190,9 @@ bool model_power_output_tuned(ModelState *s, const ThermalModel *m, unsigned tar
     dt = bounded(dt, 0, 1);
     s->control_seen = true;
     s->control_sample_ms = s->sampled_ms;
+
     Physics p = physics(m);
-    float cutoff = (float)target_c - t[T_RAMP_DELTA];
-    if (!t[T_RAMP_DELTA]) s->approaching = false;
-    else if (s->last_raw >= cutoff) s->approaching = true;
-    else if (s->last_raw < cutoff - 2) s->approaching = false;
-    unsigned cap = s->approaching ? t[T_APPROACH_POWER] : t[T_MAX_POWER];
+    unsigned cap = t[T_MAX_POWER];
     float maximum = p.p * cap / 100;
     if (!t[T_INTEGRAL_TIME]) s->integral_rate = 0;
     float error = target_c - s->feedback_disk;

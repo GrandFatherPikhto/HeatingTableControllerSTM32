@@ -2,7 +2,7 @@
 
 *Читать на русском: [MODEL_PROTOCOL_ru.md](MODEL_PROTOCOL_ru.md)*
 
-This document describes the original model commands and historical flash formats. Current firmware uses [HT1 v3, schema 3 and flash v9](CONTROL_INTERFACE.md). The older flash records and program-library formats are not supported by current firmware.
+This document describes the original model commands and historical flash formats. Current firmware uses [HT1 v5, schema 5 and flash v11](CONTROL_INTERFACE.md). Flash records v9 and v10 migrate automatically; earlier records require reloading.
 
 ASCII commands, 115200 baud, 8N1. As for GET/SET, each line ends with a space, a decimal CRC16/Modbus calculated over the ASCII body before that space, and CRLF. Request IDs are 0–65535. Lines are shorter than 192 bytes. Values are unsigned decimal integers.
 

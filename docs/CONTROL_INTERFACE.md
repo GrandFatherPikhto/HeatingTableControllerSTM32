@@ -1,4 +1,4 @@
-# GUI–STM32 control interface: HT1 v3, configuration schema 3
+# GUI–STM32 control interface: HT1 v5, configuration schema 5
 
 *Читать на русском: [CONTROL_INTERFACE_ru.md](CONTROL_INTERFACE_ru.md)*
 
@@ -35,7 +35,7 @@ HT1 CBEGIN id token 3 program_count expected_revision
 HT1 CSET id token h1_enable h1_minutes h1_target h1_lead h1_pwm h2_enable h2_minutes h2_target h2_lead h2_pwm sound data_output
 HT1 CMODEL id token channel enabled tag p0 p1 p2 p3 p4 p5 p6 p7 p8 p9
 HT1 CPROG id token slot name channel pwm_period_s step_count heater_response_s integral_time_s coast_quarters
-HT1 CSTEP id token slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct
+HT1 CSTEP id token slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct trip_c
 HT1 CCHECK id token
 HT1 DRAFT id token hash received_mask
 HT1 CAPPLY id token expected_hash
@@ -49,9 +49,9 @@ The RAM draft expires after 120 seconds of inactivity. The active configuration 
 
 ### Stage and program fields
 
-Stage fields: target_c=50–250 °C, hold_min=0–999 (0 is indefinite and allowed only in the final stage), max_power_pct=1–100, ramp_cutoff_delta_c=0–200 °C, approach_power_pct=0..max_power_pct. A zero ramp delta disables the separate temperature threshold. The threshold equals the target minus the delta. Above it, the approach power limit applies. Ramp resumes 2 °C below the threshold, including during reheating. approach_power_pct=0 completely disables heating after the threshold until cooling below that hysteresis band. A large delta may prevent the target from being reached. The limits apply to the requested average power. The physical output uses 250 ms power packets.
+Stage fields: target_c=50–250 °C, hold_min=0–999 (0 is indefinite and allowed only in the final stage), max_power_pct=1–100, ramp_cutoff_delta_c=0–200 °C, approach_power_pct=0..max_power_pct. A zero ramp delta disables the separate temperature threshold. The threshold equals the target minus the delta. With a nonzero delta, the controller requests the fixed ramp power below that threshold (continuous heating at 100%), then starts fixed-duty PWM at the threshold using approach_power_pct. At the target heating switches off and resumes 2 °C below target. Explicit stages use measured temperature and a wall-clock PWM period; delta=0 uses model-based control and the coast allowance. Ramp resumes 2 °C below the threshold, including during reheating. approach_power_pct=0 completely disables heating after the threshold until cooling below that hysteresis band. A large delta may prevent the target from being reached. The explicit duty is programmed directly; model-based mode uses 250 ms power packets.
 
-Program fields: channel=1/2, pwm_period_s=1–10, heater_response_s=5–120 (default 15, inner controller response time), integral_time_s=0–3600 (default 300; 0 disables and resets correction), coast_quarters=0–40 quarter degrees Celsius (default 8, called coast_allowance_c in °C in TOML/GUI). The physical model is shared by all programs on a channel. Library validation requires enabled valid models for the channels in use. Manual uses the original settings. Changing stages resets the controller while retaining the stored-heat estimate. The 300 °C trip, LCD/sensor checks and STOP are fixed protections.
+Program fields: channel=1/2, pwm_period_s=1–10, heater_response_s=5–120 (default 15, inner controller response time), integral_time_s=0–3600 (default 300; 0 disables and resets correction), coast_quarters=0–40 quarter degrees Celsius (default 8, called coast_allowance_c in °C in TOML/GUI). The physical model is shared by all programs on a channel. Library validation requires enabled valid models for the channels in use. Manual uses the original settings. Changing stages resets the controller while retaining the stored-heat estimate. The active stage trip_c is an absolute measured-temperature limit, greater than its target and at most 300 °C (default 300). LCD/sensor checks and STOP remain active.
 
 ## Reading, selecting and saving
 
@@ -61,7 +61,7 @@ HT1 PBANK id count selected
 HT1 PGET id slot
 HT1 PROGRAM id slot name channel pwm_period_s step_count heater_response_s integral_time_s coast_quarters
 HT1 SGET id slot step
-HT1 STEP id slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct
+HT1 STEP id slot step target_c hold_min max_power_pct ramp_cutoff_delta_c approach_power_pct trip_c
 ```
 
 GET2 reads the standard settings of both channels and MGET reads the models in their existing format. For a consistent snapshot, read CSTATE before and after the entire configuration and compare the revision/hash. Read again if they differ. Reads are allowed during heating. PBEGIN/PSET/PCOMMIT and TGET/CTUNE were removed from the program protocol.
@@ -74,19 +74,19 @@ HT1 CRESTORE id expected_revision expected_hash
 
 SELECT selects a slot (0=Manual) without starting heating, CSAVE persists the active configuration, and CRESTORE restores the saved configuration. They require a stopped session, a working LCD and valid state. An identical saved configuration skips flash erase. LCD changes to a RAM configuration likewise remain in RAM. Legacy SET/MSET are available for standard settings, with a RAM error returned in RAM mode to prevent an unintended flash write.
 
-## Flash v9 and CRC32
+## Flash v11 and CRC32
 
-Two 1024-byte pages at 0x0800F800 / 0x0800FC00 are alternated. The other page retains the previous committed record as recovery from an interrupted save. Older formats require reloading the configuration.
+Two 1024-byte pages at 0x0800F800 / 0x0800FC00 are alternated. The other page retains the previous committed record as recovery from an interrupted save. Flash v9 is read with trip_c = 300 °C for every stage; v10 copies the former program trip_c into each stage. Versions prior to v9 require reloading the configuration.
 
 | Halfwords | Contents |
 |---|---|
-| 0, 1 | Version 9, sequence |
+| 0, 1 | Version 11, sequence |
 | 2 | Actual record length in halfwords including CRC16/commit |
 | 3, 4 | sound, data_output |
 | 5, 6 | Program count, selected program |
 | 7..16 | Five halfwords of settings per channel |
 | 17..62 | 23 halfwords of model per channel: enabled, tag low/high, p0..p9 low/high |
-| From 63 | Programs: seven halfwords for name (14 bytes including null), channel, pwm, step_count, heater_response_s, integral_time_s, coast_quarters, then five halfwords per stage |
+| From 63 | Programs: seven halfwords for name (14 bytes including null), channel, pwm, step_count, heater_response_s, integral_time_s, coast_quarters, then five halfwords per stage (low byte of first word is target, high byte is 300 - trip_c) |
 | Penultimate, last | CRC16 over the record preceding CRC16; commit 0x4854, written last |
 
 Full configuration size in bytes is **130 + 26 × program count + 10 × total stage count**. This includes both models, settings, header and integrity fields. IEEE CRC32 (zlib.crc32) is calculated over halfwords 2..length-3 inclusive in little-endian order. Word 6 is set to zero. The calculation is independent of UUIDs and uses the fixed format. An empty configuration with defaults (minutes=10, target=100, both channels Off, PWM=2, sound=1, data_output=0) has CRC32 **964036268**.
@@ -150,3 +150,5 @@ STOP is accepted in any state, including an LCD or sensor fault, once format and
 ## Errors
 
 CRC/FORMAT/RANGE/BUSY/STATE/FLASH indicate an invalid frame or parameters, active heating, invalid state or flash error. TOKEN means no matching draft, INCOMPLETE a missing object or stage, STALE a changed revision/hash, HASH a CRC32 mismatch, MEMORY exceeded capacity, SESSION an invalid session, and RAM a legacy write prohibited in RAM mode. STOP remains available during faults.
+
+Each stage has its own `trip_c` emergency cutoff of the selected channel in °C. It defaults to 300 and must exceed that stage target, with a maximum of 300. The GUI stage table exposes this value; uploads, readback and flash retain it. A watchdog restart displays `Watchdog reset`.

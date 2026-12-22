@@ -34,7 +34,7 @@ except ImportError:  # Running as ``python -m gui`` from the scripts directory.
 H1_COLOR = "#c0392b"
 H2_COLOR = "#1f618d"
 PLAN_COLOR = "#7f8c8d"
-FAULT_TEXT = {0: "норма", 1: "ошибка датчика", 2: "перегрев", 3: "ошибка flash", 4: "ошибка профиля"}
+FAULT_TEXT = {0: "норма", 1: "ошибка датчика", 2: "перегрев", 3: "ошибка flash", 4: "ошибка профиля", 5: "ошибка LCD", 6: "перезапуск watchdog"}
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PROFILES_DIR = PROJECT_ROOT / "scripts" / "profiles"
 REFRESH_MS = 250
@@ -412,7 +412,25 @@ class MainWindow(QMainWindow):
             f"Отсчётов: {stats['count']}"
             + (f" (пропущено {stats['skipped']})" if stats["skipped"] else "")
             + f", {duration:.0f} с" + (f", {rate:.1f}/с" if rate else ""))
-        for channel, label in ((1, self.status_h1), (2, self.status_h2)):
+        row = self.session.last_row()
+        active_channels = None
+        if self.link is not None:
+            selected = int(self.device_status.get("selected", (self._active_bundle or {}).get("selected_program", 0)))
+            program = self._active_program(selected)
+            if program is not None:
+                active_channels = {program["channel"]}
+            elif not selected and self._active_ready() and "channels" in self._active_bundle:
+                active_channels = {item["channel"] for item in self._active_bundle["channels"]
+                                   if item["enabled"]}
+            elif row and all(f"h{i}_enabled" in row for i in (1, 2)):
+                active_channels = {i for i in (1, 2) if str(row[f"h{i}_enabled"]) == "1"}
+        for channel, label, curve, target_curve in (
+                (1, self.status_h1, self.curve_h1, self.target_h1),
+                (2, self.status_h2, self.curve_h2, self.target_h2)):
+            visible = active_channels is None or channel in active_channels
+            label.setVisible(visible)
+            curve.setVisible(visible)
+            target_curve.setVisible(visible)
             info = stats[f"h{channel}"]
             output = "ON" if info["output"] else "OFF"
             target = info["target"]
@@ -424,7 +442,6 @@ class MainWindow(QMainWindow):
                 label.setText(f"H{channel}: ошибка датчика{goal}, выход {output}")
             else:
                 label.setText(f"H{channel}: {current:.2f} °C{goal}, выход {output}")
-        row = self.session.last_row()
         if self.link is None:
             if not self.session.time:
                 self.status_mode.setText("Остановлено")
@@ -924,8 +941,16 @@ class MainWindow(QMainWindow):
         remaining = int(state.get("remaining_ms", 0))
         if remaining != 0xFFFFFFFF and selected:
             text += f", осталось {remaining // 60000}:{remaining // 1000 % 60:02d}"
+        stage = int(state.get("stage", 0))
+        explicit_pwm = (program is not None and 1 <= stage <= len(program["steps"])
+                        and program["steps"][stage - 1].get("ramp_cutoff_delta_c", 0) > 0)
         if self.device_diag:
             text += f", P={self.device_diag.get('power_permille', 0) / 10:.0f}%"
+            peak = self.device_diag.get("coast_peak_c")
+            if peak is not None and not explicit_pwm:
+                text += f", пик {peak:.1f} °C"
+            if not explicit_pwm and self.device_diag.get("model_enabled") and not self.device_diag.get("model_ready"):
+                text += ", модель не готова"
         self.status_program.setText(text)
         if self.device_state:
             state = self.device_state
@@ -1243,7 +1268,7 @@ class MainWindow(QMainWindow):
             "О программе",
             "Запись телеметрии нагревательного стола по UART.\n\n"
             "Слева дерево печи и редактор программ, справа график H1/H2 и история целей.\n"
-            "Набор читается и загружается через CONTROL_INTERFACE v3: Apply в RAM, "
+            "Набор читается и загружается через CONTROL_INTERFACE v5: Apply в RAM, "
             "CCOMMIT во flash, CSAVE, CRESTORE, SELECT.\n"
             "Подключение обновляет только снимок устройства; редактор и TOML не меняются. "
             "Для замены черновика есть отдельное действие в меню «Печь».\n"

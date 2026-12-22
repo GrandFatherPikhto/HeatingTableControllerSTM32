@@ -47,7 +47,7 @@ def active_bundle(programs, *, active_hash=0x1234, models=None, channels=None):
         "programs": programs,
         "models": models or {},
         "channels": channels or [],
-        "caps": {"protocol": 3, "schema": 3, "features": 255},
+        "caps": {"protocol": 5, "schema": 5, "features": 255},
     }
 
 
@@ -151,6 +151,31 @@ class QtGuiTests(unittest.TestCase):
             self.assertEqual(list(plan_y)[:2], [120.0, 120.0])
         finally:
             window._exported_rows = len(window.session)
+            window.close()
+
+    def test_live_display_uses_active_channel_settings(self):
+        window = MainWindow(OvenConfig.default())
+        try:
+            window.link = object()
+            bundle = active_bundle([wire_program("H2Test", channel=2)],
+                                   channels=[{"channel": 1, "enabled": True},
+                                             {"channel": 2, "enabled": False}])
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 0}
+            window._update_status()
+            self.assertFalse(window.status_h1.isHidden())
+            self.assertTrue(window.status_h2.isHidden())
+            self.assertTrue(window.curve_h1.isVisible())
+            self.assertFalse(window.curve_h2.isVisible())
+            window.device_status = {"selected": 1}
+            window._update_status()
+            self.assertTrue(window.status_h1.isHidden())
+            self.assertFalse(window.status_h2.isHidden())
+            self.assertFalse(window.curve_h1.isVisible())
+            self.assertTrue(window.curve_h2.isVisible())
+        finally:
+            window.link = None
             window.close()
 
     def test_target_history_is_stepped_and_editor_checks_model_range(self):

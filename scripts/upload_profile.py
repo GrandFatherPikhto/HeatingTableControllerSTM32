@@ -1,4 +1,4 @@
-"""Upload a complete HT1 v3 controller profile without starting heating."""
+"""Upload a complete HT1 v5 controller profile without starting heating."""
 import argparse
 from pathlib import Path
 import sys
@@ -29,7 +29,7 @@ def upload_configuration(stream, profile: dict) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Загрузка полного TOML/JSON-профиля в STM32 через HT1 v3.",
+        description="Загрузка полного TOML/JSON-профиля в STM32 через HT1 v5.",
         epilog="Профиль заменяет настройки обоих каналов, модели и библиотеку программ. "
                "Если programs отсутствует, сохраняется пустая библиотека. Нагрев не запускается.")
     parser.add_argument("profile", type=Path, help="полный профиль контроллера")

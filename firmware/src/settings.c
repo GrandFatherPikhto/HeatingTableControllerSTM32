@@ -2,10 +2,10 @@
 #include "stm32f1xx_hal.h"
 #include <string.h>
 
-enum { WORDS = CONFIG_CAPACITY / 2, RECORD_VERSION = 9, COMMIT = 0x4854,
+enum { WORDS = CONFIG_CAPACITY / 2, RECORD_VERSION = 11, PROGRAM_TRIP_VERSION = 10, LEGACY_RECORD_VERSION = 9, COMMIT = 0x4854,
        MODEL_WORDS = 3 + 2 * MODEL_PARAMETERS, RECORD_PREFIX = 63 };
 ProgramBank program_bank;
-_Static_assert(sizeof(ProgramBank) <= 1800, "RAM pool budget exceeded");
+_Static_assert(sizeof(ProgramBank) <= 2000, "RAM pool budget exceeded");
 
 const uint16_t *tuning_values(const ControlTuning *t)
 {
@@ -56,7 +56,7 @@ bool programs_valid(const ProgramBank *b)
         for (unsigned j = 0; j < p->step_count; ++j) {
             unsigned index = p->first_step + j;
             const ProgramStep *step = &b->steps[index];
-            if (seen[index] || step->degrees < MIN_TARGET || step->degrees > MAX_TARGET
+            if (seen[index] || step->degrees < MIN_TARGET || step->degrees > MAX_TARGET || step->degrees >= step->trip_c || step->trip_c > TRIP_C
                     || step->minutes > MAX_MINUTES || (!step->minutes && j + 1 < p->step_count)
                     || step->max_power_pct < 1 || step->max_power_pct > 100
                     || step->ramp_cutoff_delta_c > 200 || step->approach_power_pct > step->max_power_pct) return false;
@@ -126,7 +126,9 @@ static bool encode_record(uint16_t *w, const HeaterSettings *h, bool sound, bool
         for (unsigned j = T_HEATER_TIME; j < TUNING_PARAMETERS; ++j) w[cursor++] = t[j];
         for (unsigned j = 0; j < p->step_count; ++j) {
             const ProgramStep *step = program_step(b, p, j);
-            w[cursor++] = step->degrees; w[cursor++] = step->minutes;
+            /* The target fits in one byte; its high byte stores 300 minus trip_c. */
+            w[cursor++] = step->degrees | ((TRIP_C - step->trip_c) << 8);
+            w[cursor++] = step->minutes;
             w[cursor++] = step->max_power_pct; w[cursor++] = step->ramp_cutoff_delta_c;
             w[cursor++] = step->approach_power_pct;
         }
@@ -138,7 +140,7 @@ static bool decode(const uint16_t *w, HeaterSettings *h, bool *sound, bool *data
                    ThermalModel *m, ProgramBank *b)
 {
     unsigned n = w[2];
-    if (w[0] != RECORD_VERSION || n < CONFIG_BASE_BYTES/2 || n > WORDS || w[n-1] != COMMIT
+    if ((w[0] != RECORD_VERSION && w[0] != PROGRAM_TRIP_VERSION && w[0] != LEGACY_RECORD_VERSION) || n < CONFIG_BASE_BYTES/2 || n > WORDS || w[n-1] != COMMIT
             || w[n-2] != checksum(w, n-2) || w[3] > 1 || w[4] > 1 || w[5] > PROGRAM_COUNT) return false;
     for (unsigned i = 0; i < HEATER_COUNT; ++i) {
         unsigned base = 7 + 5*i;
@@ -155,6 +157,7 @@ static bool decode(const uint16_t *w, HeaterSettings *h, bool *sound, bool *data
         if (cursor + PROGRAM_BYTES/2 > n-2) return false;
         HeatingProgram p = {0};
         for (unsigned j = 0; j <= PROGRAM_NAME; ++j) p.name[j] = w[cursor+j/2] >> (8*(j%2));
+        unsigned legacy_trip = w[0] == PROGRAM_TRIP_VERSION ? TRIP_C - (w[cursor+6] >> 8) : TRIP_C;
         cursor += 7;
         p.channel = w[cursor++]; p.pwm_period_s = w[cursor++]; p.step_count = w[cursor++];
         memcpy(p.tuning.value, tuning_values(NULL), sizeof p.tuning.value);
@@ -162,7 +165,13 @@ static bool decode(const uint16_t *w, HeaterSettings *h, bool *sound, bool *data
         if (cursor + p.step_count*STEP_BYTES/2 > n-2 || !program_allocate(b, i, &p)) return false;
         for (unsigned j = 0; j < p.step_count; ++j) {
             ProgramStep *step = &b->steps[b->items[i].first_step+j];
-            *step = (ProgramStep){w[cursor], w[cursor+1], w[cursor+2], w[cursor+3], w[cursor+4]};
+            unsigned target = w[cursor];
+            unsigned trip = legacy_trip;
+            if (w[0] == RECORD_VERSION) {
+                trip = TRIP_C - (target >> 8);
+                target &= 0xFF;
+            }
+            *step = (ProgramStep){target, w[cursor+1], w[cursor+2], w[cursor+3], w[cursor+4], trip};
             cursor += 5;
         }
     }

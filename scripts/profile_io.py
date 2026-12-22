@@ -63,6 +63,8 @@ def _merge_document(document, values):
                     used.add(id(previous))
                     if "control" in previous and "control" not in item:
                         del previous["control"]
+                    if "trip_c" in previous and "trip_c" not in item:
+                        del previous["trip_c"]
                     _merge_document(previous, item)
                     programs.append(previous)
             document[key] = programs

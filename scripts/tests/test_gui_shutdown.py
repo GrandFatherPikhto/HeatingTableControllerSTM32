@@ -142,7 +142,7 @@ class GuiShutdownTests(unittest.TestCase):
 
         class Stream:
             class worker:
-                caps = {"protocol": 3, "schema": 3, "features": 255}
+                caps = {"protocol": 5, "schema": 5, "features": 255}
 
         with patch.object(link, "upload_bundle") as upload:
             function(Stream())

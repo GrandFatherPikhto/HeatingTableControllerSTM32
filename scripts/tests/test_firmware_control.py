@@ -31,7 +31,8 @@ def independent_crc(profile):
             control.get('heater_response_s',15),control.get('integral_time_s',300),
             round(control.get('coast_allowance_c',2)*4)))
         for step in p['steps']:
-            words.extend(step[k] for k in ('target_c','hold_min','max_power_pct','ramp_cutoff_delta_c','approach_power_pct'))
+            words.append(step["target_c"] | ((300-step["trip_c"]) << 8))
+            words.extend(step[k] for k in ('hold_min','max_power_pct','ramp_cutoff_delta_c','approach_power_pct'))
     return zlib.crc32(struct.pack(f'<{len(words)}H',*words))
 
 
@@ -68,7 +69,7 @@ class FirmwareControlTests(unittest.TestCase):
         self.caps = link.info(self.bridge)
     def test_bundle_crc_readback_start_stop_and_restore(self):
         b = self.bridge
-        self.assertEqual((self.caps['protocol'],self.caps['schema']),(3,3))
+        self.assertEqual((self.caps['protocol'],self.caps['schema']),(5,5))
         self.assertEqual(self.caps['config_capacity'],1024)
         self.assertEqual(link.bundle_crc(self.profile),independent_crc(self.profile))
         saved = link.upload_bundle(b,self.profile,mode='save',caps=self.caps)
@@ -107,21 +108,21 @@ class FirmwareControlTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'память'): link.upload_bundle(self.bridge,profile,caps=self.caps)
         self.assertEqual(link.config_state(self.bridge)['active_hash'],saved['hash'])
         state=link.config_state(self.bridge)
-        link.exchange(self.bridge,'CBEGIN',[55,3,24,state['revision']])
+        link.exchange(self.bridge,'CBEGIN',[55,5,24,state['revision']])
         with self.assertRaisesRegex(RuntimeError,'память'):
             link.exchange(self.bridge,'CPROG',[55,1,'TooBig',1,2,86,15,300,8])
         link.exchange(self.bridge,'CABORT',[55])
     def test_missing_step_and_bad_stage_are_rejected_without_apply(self):
         b=self.bridge; state=link.config_state(b)
-        link.exchange(b,'CBEGIN',[42,3,1,state['revision']])
+        link.exchange(b,'CBEGIN',[42,5,1,state['revision']])
         settings=[int(c[k]) for c in self.profile['channels'] for k in link.POWER_FIELDS]
         link.exchange(b,'CSET',[42,*settings,1,1])
         for ch,values in link.wire_models(self.profile).items(): link.exchange(b,'CMODEL',[42,ch,*values])
         link.exchange(b,'CPROG',[42,1,'TwoStages',1,2,2,15,300,8])
-        link.exchange(b,'CSTEP',[42,1,1,60,15,100,20,10])
+        link.exchange(b,'CSTEP',[42,1,1,60,15,100,20,10,100])
         with self.assertRaisesRegex(RuntimeError,'не все'): link.exchange(b,'CCHECK',[42])
-        with self.assertRaises(RuntimeError): link.exchange(b,'CSTEP',[42,1,2,160,15,10,20,50])
-        link.exchange(b,'CSTEP',[42,1,2,160,15,80,30,20])
+        with self.assertRaises(RuntimeError): link.exchange(b,'CSTEP',[42,1,2,160,15,10,20,50,200])
+        link.exchange(b,'CSTEP',[42,1,2,160,15,80,30,20,200])
         self.assertEqual(link.exchange(b,'CCHECK',[42])[2],15)
         link.exchange(b,'CABORT',[42])
         self.assertEqual(link.config_state(b)['active_hash'],state['active_hash'])

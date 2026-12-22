@@ -17,7 +17,7 @@ except ImportError:  # Running as ``python -m gui`` from the scripts directory.
     from gui.config import OvenConfig, Program, ProgramStep
 
 
-STEP_COLUMNS = ("Цель, °C", "Выдержка, мин", "Разгон, %", "До цели, °C", "Подход, %")
+STEP_COLUMNS = ("Цель, °C", "Выдержка, мин", "Разгон, %", "До цели, °C", "Подход, %", "Авария, °C")
 
 
 def _unique_name(config: OvenConfig, base: str) -> str:
@@ -71,7 +71,7 @@ class ProgramEditor(QWidget):
         tips = {
             "heater_response_s": "Реакция внутреннего регулятора энергии нагревателя, не длительность разгона. Больше — плавнее. По умолчанию 15 с.",
             "integral_time_s": "Компенсация установившейся ошибки вблизи цели. Больше — медленнее; 0 — выключена.",
-            "coast_allowance_c": "Нагрев выключается, если рассчитанный пик выше цели на этот допуск. Точность зависит от тепловой модели. Авария 300 °C задаётся отдельно прошивкой.",
+            "coast_allowance_c": "Нагрев выключается, если рассчитанный пик выше цели на этот допуск. Точность зависит от тепловой модели. Аварийная температура задаётся в каждой ступени.",
         }
         controls = QGroupBox("Регулятор — общие параметры программы")
         control_layout = QFormLayout(controls)
@@ -104,7 +104,7 @@ class ProgramEditor(QWidget):
         self.steps_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.steps_table.cellChanged.connect(self._step_changed)
         self.steps_table.setMinimumHeight(150)
-        self.steps_table.setToolTip("До цели — отступ в °C для завершения разгона. 0 отключает отдельный порог. Подход — предел мощности после порога; 0 полностью выключает нагрев до охлаждения ниже порога на 2 °C.")
+        self.steps_table.setToolTip("При ненулевом отступе до порога (цель минус отступ) заданная мощность разгона постоянна: 100% — непрерывное включение. После порога включается ШИМ с указанной мощностью подхода. При достижении цели нагрев отключается, при охлаждении на 2 °C возобновляется. Отступ 0 — модельное регулирование с начала. Подход 0 выключает нагрев до охлаждения ниже порога на 2 °C. Аварийное отключение происходит по измеренной температуре при достижении порога текущей ступени.")
 
         add_step = QPushButton("+ ступень")
         remove_step = QPushButton("− ступень")

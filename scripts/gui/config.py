@@ -94,6 +94,7 @@ class ProgramStep:
     max_power_pct: int = 100
     ramp_cutoff_delta_c: int = 0
     approach_power_pct: int = 20
+    trip_c: int = link.TRIP_C
 
     def to_dict(self) -> dict:
         return {key: getattr(self, key) for key in link.STEP_FIELDS}

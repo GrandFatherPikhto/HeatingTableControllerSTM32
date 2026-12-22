@@ -51,7 +51,7 @@ class StartClientTests(unittest.TestCase):
             raise AssertionError(operation)
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(link, 'info', return_value={'protocol': 3, 'schema': 3, 'features': 255}))
+            stack.enter_context(patch.object(link, 'info', return_value={'protocol': 5, 'schema': 5, 'features': 255}))
             states = [dict(state, active_hash=expected if loaded else 0), dict(state)]
             stack.enter_context(patch.object(link, 'config_state', side_effect=states))
             statuses = [dict(stopped, running=int(busy)), TimeoutError('state lost') if no_status else running]
@@ -100,7 +100,7 @@ class StartClientTests(unittest.TestCase):
         self.simulate(cancel=True)
 
     def test_select_refuses_hash_changed_since_slot_was_chosen(self):
-        with patch.object(link, 'info', return_value={'protocol': 3, 'schema': 3, 'features': 255}), \
+        with patch.object(link, 'info', return_value={'protocol': 5, 'schema': 5, 'features': 255}), \
                 patch.object(link, 'status', return_value={'running': 0, 'fault': 0, 'lcd_ok': 1}), \
                 patch.object(link, 'config_state', return_value={'revision': 2, 'active_hash': 222}), \
                 patch.object(link, 'exchange') as exchange:
@@ -136,7 +136,7 @@ class StartGuiTests(unittest.TestCase):
             config.programs[0].steps[0].target_c = 70
             class Stream:
                 class worker:
-                    caps = {'protocol': 3, 'schema': 3, 'features': 255}
+                    caps = {'protocol': 5, 'schema': 5, 'features': 255}
             with patch.object(link, 'start_program') as start:
                 queued[0][1](Stream())
                 frozen = start.call_args.args[1]

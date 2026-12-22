@@ -37,8 +37,9 @@ MODEL_FIELDS = (
     ("control_min_c", 4, 200, 1000),
     ("control_max_c", 4, 200, 1000),
 )
-CONTROL_PROTOCOL = 3
-CONFIGURATION_SCHEMA = 3
+CONTROL_PROTOCOL = 5
+CONFIGURATION_SCHEMA = 5
+TRIP_C = 300
 FEATURE_STATE = 1
 FEATURE_DIAG = 2
 FEATURE_BUNDLE = 4
@@ -142,7 +143,7 @@ def decode_reply(operation: str, parts: list[str]):
         return [int(value) for value in parts[3:]]
     if operation == "GET2" and parts[1] == "CONFIG2" and len(parts) == 15:
         return [int(value) for value in parts[3:]]
-    if operation == "SGET" and parts[1] == "STEP" and len(parts) == 10:
+    if operation == "SGET" and parts[1] == "STEP" and len(parts) == 5 + len(STEP_FIELDS):
         return [int(value) for value in parts[3:]]
     if operation == "PGET" and parts[1] in ("PBANK", "PROGRAM"):
         return parts[3:]
@@ -649,7 +650,7 @@ def normalize_programs(programs, *, keep_id: bool = True) -> list[dict]:
         raise ValueError("programs: нужен список программ")
     result, names, ids = [], set(), set()
     for program in programs:
-        if not isinstance(program, dict) or set(program) - {"name", "channel", "pwm_period_s", "steps", "id", "control"}:
+        if not isinstance(program, dict) or set(program) - {"name", "channel", "pwm_period_s", "steps", "id", "control", "trip_c"}:
             raise ValueError("programs: неизвестные поля программы")
         name = program.get("name")
         if not isinstance(name, str) or not PROGRAM_NAME.fullmatch(name) or name in names:
@@ -669,9 +670,12 @@ def normalize_programs(programs, *, keep_id: bool = True) -> list[dict]:
         steps = program.get("steps")
         if not isinstance(steps, list) or not steps:
             raise ValueError("programs.steps: нужна хотя бы одна ступень")
+        legacy_trip = program.get("trip_c", TRIP_C)
+        if type(legacy_trip) is not int or not LIMITS["target_c"][0] < legacy_trip <= TRIP_C:
+            raise ValueError(f"{name}: недопустимая аварийная температура")
         clean_steps = []
         for i, step in enumerate(steps):
-            step = normalize_step(step)
+            step = normalize_step(step, default_trip=legacy_trip)
             if step["hold_min"] == 0 and i + 1 < len(steps):
                 raise ValueError("Бесконечная выдержка hold_min=0 допустима только последней")
             clean_steps.append(step)
@@ -736,15 +740,18 @@ def wire_models(profile: dict) -> dict[int, list[int]]:
     return result
 
 
-STEP_FIELDS = ("target_c", "hold_min", *RAMP_DEFAULTS)
+STEP_FIELDS = ("target_c", "hold_min", *RAMP_DEFAULTS, "trip_c")
 
 
-def normalize_step(step):
+def normalize_step(step, *, default_trip=TRIP_C):
     if not isinstance(step, dict) or set(step) - set(STEP_FIELDS) or not {"target_c", "hold_min"} <= step.keys():
         raise ValueError("Ступени нужны температура, выдержка и параметры разгона")
-    values = {**RAMP_DEFAULTS, **step}
+    values = {**RAMP_DEFAULTS, "trip_c": default_trip, **step}
     validate_value("target_c", values["target_c"])
     validate_value("minutes", values["hold_min"])
+    trip = values["trip_c"]
+    if type(trip) is not int or not values["target_c"] < trip <= TRIP_C:
+        raise ValueError(f"Аварийная температура ступени должна быть выше цели и не выше {TRIP_C} °C")
     for key in RAMP_DEFAULTS:
         low, high = TUNING_LIMITS[key]
         if type(values[key]) is not int or not low <= values[key] <= high:
@@ -761,7 +768,7 @@ def program_memory(programs):
 def bundle_words(profile):
     channels, sound, data = configuration_values(profile)
     programs = wire_programs(profile.get("programs", []))
-    words = [9, 0, program_memory(programs)//2, int(sound), int(data), len(programs), 0]
+    words = [11, 0, program_memory(programs)//2, int(sound), int(data), len(programs), 0]
     words.extend(item[key] for item in channels for key in POWER_FIELDS)
     for values in wire_models(profile).values():
         words.append(values[0])
@@ -770,7 +777,9 @@ def bundle_words(profile):
     for p in programs:
         words.extend(struct.unpack("<7H", p["name"].encode("ascii").ljust(14, b"\0")))
         words.extend((p["channel"], p["pwm_period_s"], len(p["steps"]), *tuning_wire(p)))
-        words.extend(step[key] for step in p["steps"] for key in STEP_FIELDS)
+        for step in p["steps"]:
+            words.append(step["target_c"] | ((TRIP_C - step["trip_c"]) << 8))
+            words.extend(step[key] for key in STEP_FIELDS[1:-1])
     return words
 
 
@@ -820,10 +829,10 @@ def read_programs(stream, *, timeout=5, include_control=True):
         steps = []
         for index in range(1, n+1):
             step = exchange(stream, "SGET", [slot, index], timeout=timeout)
-            if len(step) != 7 or step[:2] != [slot, index]:
+            if len(step) != 8 or step[:2] != [slot, index]:
                 raise ValueError("Некорректный ответ STEP")
             steps.append(dict(zip(STEP_FIELDS, step[2:])))
-        control = dict(zip(TUNING_DEFAULTS, map(int, values[5:])))
+        control = dict(zip(TUNING_DEFAULTS, map(int, values[5:8])))
         control["coast_allowance_c"] /= 4
         programs.append({"name": values[1], "channel": int(values[2]), "pwm_period_s": int(values[3]),
                          "steps": steps, "control": control})

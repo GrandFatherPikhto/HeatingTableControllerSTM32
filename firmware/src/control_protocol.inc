@@ -1,4 +1,4 @@
-/* Private HT1 v3 implementation. Included after main.c's parsers so it shares
+/* Private HT1 v5 implementation. Included after main.c's parsers so it shares
  * the control state without exporting hardware/runtime globals. */
 static void capture_configuration(ControllerConfiguration *c)
 {
@@ -241,8 +241,8 @@ static void control_command(const char *op, unsigned id, const char *cursor)
         }
         const ProgramStep *step = program_step(&program_bank, &program_bank.items[slot-1], index-1);
         reply_length = (unsigned)snprintf(command_reply, sizeof command_reply,
-            "HT1 STEP %u %u %u %u %u %u %u %u\r\n", id, slot, index, step->degrees, step->minutes,
-            step->max_power_pct, step->ramp_cutoff_delta_c, step->approach_power_pct);
+            "HT1 STEP %u %u %u %u %u %u %u %u %u\r\n", id, slot, index, step->degrees, step->minutes,
+            step->max_power_pct, step->ramp_cutoff_delta_c, step->approach_power_pct, step->trip_c);
         return;
     }
     if (!strcmp(op, "CSTATE")) {
@@ -428,13 +428,13 @@ static void control_command(const char *op, unsigned id, const char *cursor)
         }
         ProgramStep step;
         uint16_t *fields[] = {&step.degrees, &step.minutes, &step.max_power_pct,
-                             &step.ramp_cutoff_delta_c, &step.approach_power_pct};
-        for (unsigned i = 0; i < 5; ++i) {
+                             &step.ramp_cutoff_delta_c, &step.approach_power_pct, &step.trip_c};
+        for (unsigned i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
             if (!command_number(&cursor, 65535, &value)) { command_error(id, "RANGE"); return; }
             *fields[i] = value;
         }
         const HeatingProgram *p = &control.draft.programs.items[slot-1];
-        if (*cursor || step.degrees < MIN_TARGET || step.degrees > MAX_TARGET || step.minutes > MAX_MINUTES
+        if (*cursor || step.degrees < MIN_TARGET || step.degrees > MAX_TARGET || step.degrees >= step.trip_c || step.trip_c > TRIP_C || step.minutes > MAX_MINUTES
                 || (!step.minutes && index < p->step_count) || !step.max_power_pct || step.max_power_pct > 100
                 || step.ramp_cutoff_delta_c > 200 || step.approach_power_pct > step.max_power_pct) {
             command_error(id, "RANGE"); return;

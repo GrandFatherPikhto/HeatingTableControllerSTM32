@@ -35,7 +35,7 @@ class FullProfileUploaderTests(unittest.TestCase):
     def test_cli_uses_atomic_save_and_checks_complete_readback(self):
         profile = uploader.load_configuration(PROFILE)
         verified = readback_for(profile)
-        result = {"hash": link.bundle_crc(profile), "caps": {"protocol": 3}}
+        result = {"hash": link.bundle_crc(profile), "caps": {"protocol": 5}}
         stream = MagicMock()
         stream.__enter__.return_value = stream
         with patch("serial.Serial", return_value=stream) as serial_port, \
@@ -60,7 +60,7 @@ class FullProfileUploaderTests(unittest.TestCase):
     def test_readback_mismatch_is_failure(self):
         profile = uploader.load_configuration(PROFILE)
         verified = readback_for(profile)
-        result = {"hash": link.bundle_crc(profile), "caps": {"protocol": 3}}
+        result = {"hash": link.bundle_crc(profile), "caps": {"protocol": 5}}
         bad_readback = copy.deepcopy(verified)
         bad_readback["channels"][0]["target_c"] += 1
         with patch.object(link, "upload_bundle", return_value=result), \

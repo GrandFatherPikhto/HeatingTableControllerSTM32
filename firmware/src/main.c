@@ -9,7 +9,7 @@ enum { SAMPLE_MS = POWER_PACKET_MS, LCD_RETRY_MS = 500, HYSTERESIS_QUARTERS = 8,
 enum { MENU_BEEP_MS = 35, START_BEEP_MS = 120, START_BEEP_GAP_MS = 80, STOP_BEEP_MS = 650 };
 typedef enum { HOME, CHANNEL, OPTION, EDIT, SOUND_EDIT, DATA_EDIT, PROGRAM_SELECT } Screen;
 typedef enum { NO_CLICK, SHORT_CLICK, LONG_CLICK } Click;
-typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT, MODEL_FAULT, LCD_FAULT } Fault;
+typedef enum { NO_FAULT, SENSOR_FAULT, OVERHEAT, FLASH_FAULT, MODEL_FAULT, LCD_FAULT, WATCHDOG_FAULT } Fault;
 
 static HeaterSettings settings[HEATER_COUNT];
 static ThermalModel models[HEATER_COUNT];
@@ -41,6 +41,11 @@ static int draft;
 static unsigned program_cursor, program_stage;
 static uint32_t program_hold_ms, program_sample_ms;
 static bool program_previous_band;
+static struct {
+    uint32_t window_started;
+    unsigned power_pct;
+    bool initialized, approaching, at_target;
+} program_pwm;
 
 enum { STOP_NONE, STOP_LOCAL, STOP_REMOTE, STOP_DONE, STOP_FAULT, STOP_LINK };
 typedef struct {
@@ -188,6 +193,7 @@ static bool program_model_valid(const HeatingProgram *p)
 static void stop(void)
 {
     running = false;
+    memset(&program_pwm, 0, sizeof program_pwm);
     if (start_beeps_left) cancel_beep();
     control.mode = control.lease_ms = control.armed_token = 0;
     control.stop_reason = completed ? STOP_DONE : STOP_LOCAL;
@@ -203,7 +209,11 @@ static Fault temperature_fault(unsigned i)
     if (temperature[i] < 0) {
         return SENSOR_FAULT;
     }
-    return temperature[i] >= TRIP_C * 4 ? OVERHEAT : NO_FAULT;
+    const HeatingProgram *p = selected_program();
+    unsigned limit = TRIP_C;
+    if (p && p->channel == i + 1)
+        limit = program_step(&program_bank, p, program_stage < p->step_count ? program_stage : 0)->trip_c;
+    return temperature[i] >= (int)(limit * 4) ? OVERHEAT : NO_FAULT;
 }
 
 static void trip(Fault reason, unsigned i)
@@ -243,6 +253,7 @@ static void start(void)
     }
     if (enabled) {
         elapsed_ms = 0;
+        memset(&program_pwm, 0, sizeof program_pwm);
         memset(expired, 0, sizeof expired);
         for (unsigned i = 0; i < HEATER_COUNT; ++i) model_control_reset(&model_states[i]);
         completed = false;
@@ -252,6 +263,35 @@ static void start(void)
         ++control.run_sequence;
         beep_start();
     }
+}
+
+/* Explicit program stages use the measured temperature and a wall-clock PWM
+ * window. Observer resets and missed sensor samples cannot restart the window. */
+static bool program_power_output(unsigned i, const ProgramStep *step, unsigned period_s)
+{
+    int target = step->degrees * 4;
+    int cutoff = target - step->ramp_cutoff_delta_c * 4;
+    if (temperature[i] >= cutoff) program_pwm.approaching = true;
+    else if (temperature[i] < cutoff - HYSTERESIS_QUARTERS) program_pwm.approaching = false;
+
+    if (temperature[i] >= target) program_pwm.at_target = true;
+    else if (temperature[i] <= target - HYSTERESIS_QUARTERS) program_pwm.at_target = false;
+
+    unsigned power = program_pwm.at_target ? 0 :
+        program_pwm.approaching ? step->approach_power_pct : step->max_power_pct;
+    uint32_t now = HAL_GetTick();
+    uint32_t period = period_s * 1000U;
+    if (!program_pwm.initialized || power != program_pwm.power_pct) {
+        program_pwm.window_started = now;
+        program_pwm.power_pct = power;
+        program_pwm.initialized = true;
+    }
+    uint32_t position = (now - program_pwm.window_started) % period;
+    program_pwm.window_started = now - position;
+    model_states[i].power_permille = power * 10;
+    model_states[i].approaching = program_pwm.approaching;
+    /* Start the reduced-power window with its off interval at the cutoff. */
+    return position >= period * (100 - power) / 100;
 }
 
 static void regulate(void)
@@ -277,6 +317,12 @@ static void regulate(void)
             continue;
         }
         active = true;
+        const HeatingProgram *p = selected_program();
+        const ProgramStep *step = p ? program_step(&program_bank, p, program_stage) : NULL;
+        if (step && step->ramp_cutoff_delta_c) {
+            set_output(i, program_power_output(i, step, config.pwm_period_s));
+            continue;
+        }
         int target = config.degrees * 4;
         int threshold = energized[i] ? target : target - HYSTERESIS_QUARTERS + 1;
         int predicted = temperature[i];
@@ -285,17 +331,15 @@ static void regulate(void)
                 trip(MODEL_FAULT, i);
                 return;
             }
-            const HeatingProgram *p = selected_program();
             ControlTuning tuning = {0};
             if (p) {
                 tuning = p->tuning;
-                const ProgramStep *step = program_step(&program_bank, p, program_stage);
                 tuning.value[T_MAX_POWER] = step->max_power_pct;
                 tuning.value[T_RAMP_DELTA] = step->ramp_cutoff_delta_c;
                 tuning.value[T_APPROACH_POWER] = step->approach_power_pct;
             }
-            set_output(i, model_power_output_tuned(&model_states[i], &models[i], config.degrees,
-                                                   config.pwm_period_s, &tuning));
+            set_output(i, model_power_output_tuned(&model_states[i], &models[i], temperature[i],
+                                                   config.degrees, config.pwm_period_s, &tuning));
             continue;
         } else if (temperature_rate[i] > 0) {
             predicted += (int32_t)((int64_t)temperature_rate[i] * config.lead_seconds / 1000);
@@ -317,13 +361,14 @@ static void program_tick(uint32_t now)
     unsigned channel_index = p->channel - 1;
     uint32_t dt = now - program_sample_ms;
     program_sample_ms = now;
-    int error = temperature[channel_index] - program_step(&program_bank, p, program_stage)->degrees * 4;
+    const ProgramStep *step = program_step(&program_bank, p, program_stage);
+    int error = temperature[channel_index] - step->degrees * 4;
     bool band = temperature[channel_index] >= 0 && error >= -PROGRAM_BAND_QUARTERS
         && error <= PROGRAM_BAND_QUARTERS
-        && (!models[channel_index].enabled || model_states[channel_index].reliable);
+        && (step->ramp_cutoff_delta_c || !models[channel_index].enabled || model_states[channel_index].reliable);
     if (band && program_previous_band && dt <= 1000) program_hold_ms += dt;
     program_previous_band = band;
-    unsigned minutes = program_step(&program_bank, p, program_stage)->minutes;
+    unsigned minutes = step->minutes;
     if (!minutes || program_hold_ms < minutes * 60000UL) return;
     if (program_stage + 1 >= p->step_count) {
         completed = true;
@@ -332,6 +377,7 @@ static void program_tick(uint32_t now)
         beep(STOP_BEEP_MS);
     } else {
         ++program_stage;
+        memset(&program_pwm, 0, sizeof program_pwm);
         program_hold_ms = 0;
         program_previous_band = false;
         set_output(channel_index, false);
@@ -850,17 +896,16 @@ static void draw_status_temperature(uint32_t display_ms)
     HeaterSettings first = active_config(0), second = active_config(1);
     if (first.enabled != second.enabled) {
         i = first.enabled ? 0 : 1;
-    } else if (!first.enabled && !second.enabled
-               && (temperature[0] >= 0) != (temperature[1] >= 0)) {
-        /* With both heaters off, prefer the only connected/valid sensor. */
-        i = temperature[0] >= 0 ? 0 : 1;
+    } else if (!first.enabled && !second.enabled) {
+        snprintf(desired[1], sizeof desired[1], "Heaters Off");
+        return;
     }
     HeaterSettings config = active_config(i);
     char power_label[5];
     unsigned percent = model_states[i].power_permille / 10;
     snprintf(power_label, sizeof power_label, "P%u", percent > 100 ? 100 : percent);
     const char *state = !config.enabled ? "Off" :
-                        expired[i] ? "Done" : models[i].enabled ?
+                        expired[i] ? "Done" : (models[i].enabled || selected_program()) ?
                         power_label : energized[i] ? "Heat" : "Idle";
     if (temperature[i] < 0) {
         snprintf(desired[1], sizeof desired[1], "H%u %s", i + 1,
@@ -885,7 +930,8 @@ static void draw(uint32_t display_ms)
     } else if (fault != NO_FAULT) {
         const char *message = fault == OVERHEAT ? "Overtemperature" :
                               fault == MODEL_FAULT ? "Profile error" :
-                              fault == LCD_FAULT ? "LCD error" : "Save failed";
+                              fault == LCD_FAULT ? "LCD error" :
+                              fault == WATCHDOG_FAULT ? "Watchdog reset" : "Save failed";
         snprintf(desired[0], sizeof desired[0], "%s", message);
         if (fault_channel < HEATER_COUNT) {
             snprintf(desired[1], sizeof desired[1], "H%u Click to ack", fault_channel + 1);
@@ -1019,12 +1065,14 @@ static void output_telemetry(uint64_t uptime_ms)
 
 int main(void)
 {
+    bool watchdog_reset = watchdog_reset_detected();
     board_init();
     watchdog_start();
     settings_load(settings, &sound, &data_output, models);
     control_reset();
     lcd_ok = lcd_init();
     if (!lcd_ok) trip(LCD_FAULT, HEATER_COUNT);
+    else if (watchdog_reset) trip(WATCHDOG_FAULT, HEATER_COUNT);
     encoder_discard();
 
     uint32_t previous = HAL_GetTick();
@@ -1047,7 +1095,14 @@ int main(void)
             for (unsigned i = 0; i < HEATER_COUNT; ++i) {
                 temperature[i] = temperature_read(i, &raw_frame[i]);
                 update_trend(i, now);
-                model_update(&model_states[i], &models[i], temperature[i], temperature_rate[i], now, energized[i]);
+                bool forecast = true;
+                const HeatingProgram *p = selected_program();
+                if (running && p) {
+                    const ProgramStep *stage = program_step(&program_bank, p, program_stage);
+                    forecast = p->channel == i + 1 && !stage->ramp_cutoff_delta_c;
+                }
+                model_update(&model_states[i], &models[i], temperature[i], temperature_rate[i],
+                             now, energized[i], forecast);
             }
             last_sample = HAL_GetTick();
         }

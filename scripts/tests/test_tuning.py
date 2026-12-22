@@ -60,7 +60,10 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(program.control["coast_allowance_c"], .25)
         self.assertIn("50 °C", editor.cutoff_label.text())
         self.assertEqual(program.steps[0].ramp_cutoff_delta_c, 30)
+        editor.steps_table.item(0, 5).setText("110")
+        self.assertEqual(program.steps[0].trip_c, 110)
         clone = program.copy("Copy80")
+        self.assertEqual(clone.steps[0].trip_c, 110)
         self.assertNotEqual(clone.id, program.id)
         clone.steps[0].ramp_cutoff_delta_c = 25
         self.assertEqual(program.steps[0].ramp_cutoff_delta_c, 30)
@@ -71,6 +74,7 @@ class TuningTests(unittest.TestCase):
                 out.write("\n# user note\n")
             reread = OvenConfig.load(target)
             self.assertEqual(reread.programs[0].control, program.control)
+            self.assertEqual(reread.programs[0].steps[0].trip_c, 110)
             self.assertEqual(link.bundle_crc(reread.upload_profile()), link.bundle_crc(config.upload_profile()))
             editor.reset_control()
             config.save(target)
@@ -125,7 +129,7 @@ class TuningTests(unittest.TestCase):
             editor.add_program()
             self.assertEqual(len(config.programs), 24)
             warning.assert_called_once()
-        editor.set_capacity({"protocol": 3, "config_capacity": 1024})
+        editor.set_capacity({"protocol": 5, "config_capacity": 1024})
         self.assertIn("контроллер", editor.memory_label.text())
         editor.close()
 
