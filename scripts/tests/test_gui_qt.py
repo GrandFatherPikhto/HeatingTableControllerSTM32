@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -174,6 +175,221 @@ class QtGuiTests(unittest.TestCase):
             self.assertFalse(window.status_h2.isHidden())
             self.assertFalse(window.curve_h1.isVisible())
             self.assertTrue(window.curve_h2.isVisible())
+        finally:
+            window.link = None
+            window.close()
+
+    def test_diag_channel_uses_active_slot_not_editor(self):
+        config = OvenConfig.default()
+        config.programs = [Program(name="EditorH2", channel=2, pwm_period_s=2,
+                                  steps=[ProgramStep(100, 10)],
+                                  id="c0010000-0000-4000-8000-000000000001")]
+        window = MainWindow(config)
+        window.link = object()
+        try:
+            bundle = active_bundle([wire_program("RunH1", channel=1)],
+                                   channels=[{"channel": 1, "enabled": True},
+                                             {"channel": 2, "enabled": False}])
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 1}
+            self.assertEqual(window._diag_channel(), 1)
+            bundle2 = active_bundle([wire_program("RunH2", channel=2)], active_hash=0x5678)
+            window.device_state = bundle2["state"]
+            window._set_active_bundle(bundle2)
+            window.device_status = {"selected": 1}
+            self.assertEqual(window._diag_channel(), 2)
+        finally:
+            window.link = None
+            window.close()
+
+    def test_diag_channel_manual_rules(self):
+        window = MainWindow(OvenConfig.default())
+        window.link = object()
+        try:
+            state = {"revision": 3, "active_hash": 0x1234, "saved_hash": 0x1234,
+                     "dirty": 0, "ram": 0, "token": 0, "received_mask": 0}
+
+            def apply(channels):
+                window.device_state = state
+                window._set_active_bundle(active_bundle([], channels=channels))
+                window.device_status = {"selected": 0}
+
+            apply([{"channel": 1, "enabled": False}, {"channel": 2, "enabled": True}])
+            self.assertEqual(window._diag_channel(), 2)
+            apply([{"channel": 1, "enabled": True}, {"channel": 2, "enabled": True}])
+            self.assertIn(window._diag_channel(), (1, 2))
+            apply([{"channel": 1, "enabled": False}, {"channel": 2, "enabled": False}])
+            self.assertIn(window._diag_channel(), (1, 2))
+        finally:
+            window.link = None
+            window.close()
+
+    def test_diag_current_discards_stale(self):
+        window = MainWindow(OvenConfig.default())
+        sentinel = object()
+        window.link = sentinel
+        try:
+            bundle = active_bundle([wire_program("RunH1", channel=1)], active_hash=0x1234)
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 1}
+            window.device_diag = {"channel": 1, "power_permille": 500}
+            window._diag_result_context = {"channel": 1, "slot": 1, "hash": 0x1234, "link": sentinel}
+            self.assertEqual(window._diag_current(), window.device_diag)
+            window.device_state["active_hash"] = 0x9999
+            self.assertIsNone(window._diag_current())
+            window.device_state["active_hash"] = 0x1234
+            window.device_status = {"selected": 0}
+            self.assertIsNone(window._diag_current())
+            window.device_status = {"selected": 1}
+            window.link = object()
+            self.assertIsNone(window._diag_current())
+        finally:
+            window.link = None
+            window.close()
+
+    def test_diag_requires_snapshot_not_editor(self):
+        config = OvenConfig.default()
+        config.programs = [Program(name="EditorH2", channel=2, pwm_period_s=2,
+                                  steps=[ProgramStep(100, 10)],
+                                  id="c0010000-0000-4000-8000-000000000002")]
+        config._programs_present = True
+        window = MainWindow(config)
+        try:
+            submitted = []
+            window._submit = lambda name, fn: submitted.append((name, fn))
+            window._device_ready = True
+            window.link = SimpleNamespace(idle=True)
+            self.assertIsNone(window._diag_channel())
+            window._poll_diag = True
+            window._poll_device()
+            self.assertEqual(submitted[0][0], "status")
+        finally:
+            window.link = None
+            window.close()
+
+    def test_program_status_labels_diag_channel(self):
+        window = MainWindow(OvenConfig.default())
+        window.link = object()
+        try:
+            bundle = active_bundle([wire_program("RunH1", channel=1)])
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 1, "stage": 1, "phase": 1,
+                                    "remaining_ms": 0}
+            window.device_diag = {"channel": 1, "power_permille": 500}
+            window._diag_result_context = {"channel": 1, "slot": 1,
+                                    "hash": bundle["state"]["active_hash"],
+                                    "link": window.link}
+            window._update_program_status()
+            self.assertIn("H1: P=50%", window.status_program.text())
+            # Stale hash hides the result even while the channel still matches.
+            window.device_state["active_hash"] = 0x9999
+            window._update_program_status()
+            self.assertNotIn("H1: P=", window.status_program.text())
+        finally:
+            window.link = None
+            window.close()
+
+    def test_poll_device_selects_diag_from_snapshot(self):
+        window = MainWindow(OvenConfig.default())
+        try:
+            submitted = []
+            window._submit = lambda name, fn: submitted.append((name, fn))
+            window._device_ready = True
+            window.link = SimpleNamespace(idle=True)
+            bundle = active_bundle([wire_program("RunH1", channel=1)])
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 1}
+            window._poll_diag = True
+            with patch.object(link, "diag", return_value={"channel": 1}) as diag:
+                window._poll_device()
+                self.assertEqual(submitted[0][0], "diag")
+                submitted[0][1](None)
+                diag.assert_called_once_with(None, 1)
+            window._active_bundle = None
+            submitted.clear()
+            window._poll_diag = True
+            window._poll_device()
+            self.assertEqual(submitted[0][0], "status")
+        finally:
+            window.link = None
+            window.close()
+
+    def test_manual_diag_poll_response_display_alternates(self):
+        window = MainWindow(OvenConfig.default())
+        try:
+            submitted = []
+            window._submit = lambda name, fn: submitted.append((name, fn))
+            window._device_ready = True
+            window.link = SimpleNamespace(idle=True)
+            bundle = active_bundle([], channels=[{"channel": 1, "enabled": True},
+                                                 {"channel": 2, "enabled": True}])
+            window.device_state = bundle["state"]
+            window._set_active_bundle(bundle)
+            window.device_status = {"selected": 0, "stage": 0, "phase": 0}
+            with patch.object(link, "diag",
+                              side_effect=lambda stream, ch: {"channel": ch,
+                                                              "power_permille": 400 + ch * 100}):
+                window._poll_diag = True
+                window._poll_device()
+                _, request = submitted[0]
+                context, result = request(None)
+                self.assertEqual(context["channel"], 1)
+                window._on_job_done(0, "diag", (context, result))
+                self.assertIn("H1: P=50%", window.status_program.text())
+
+                window._poll_diag = True
+                window._poll_device()
+                _, request = submitted[1]
+                context, result = request(None)
+                self.assertEqual(context["channel"], 2)
+                window._on_job_done(0, "diag", (context, result))
+                self.assertIn("H2: P=60%", window.status_program.text())
+                self.assertNotIn("H1: P=", window.status_program.text())
+        finally:
+            window.link = None
+            window.close()
+
+    def test_program_change_hides_old_power_until_new_response(self):
+        window = MainWindow(OvenConfig.default())
+        try:
+            submitted = []
+            window._submit = lambda name, fn: submitted.append((name, fn))
+            window._device_ready = True
+            window.link = SimpleNamespace(idle=True)
+            bundle1 = active_bundle([wire_program("RunH1", channel=1)], active_hash=0x1111)
+            window.device_state = bundle1["state"]
+            window._set_active_bundle(bundle1)
+            window.device_status = {"selected": 1, "stage": 1, "phase": 1, "remaining_ms": 0}
+            with patch.object(link, "diag",
+                              side_effect=lambda stream, ch: {"channel": ch,
+                                                              "power_permille": 700}):
+                window._poll_diag = True
+                window._poll_device()
+                _, request = submitted[0]
+                context, result = request(None)
+                window._on_job_done(0, "diag", (context, result))
+                self.assertIn("H1: P=70%", window.status_program.text())
+
+                bundle2 = active_bundle([wire_program("RunH2", channel=2)], active_hash=0x2222)
+                window.device_state = bundle2["state"]
+                window._set_active_bundle(bundle2)
+                window.device_status = {"selected": 1, "stage": 1, "phase": 1, "remaining_ms": 0}
+                window._update_program_status()
+                self.assertNotIn("H1: P=", window.status_program.text())
+                self.assertIn("RunH2", window.status_program.text())
+
+                window._poll_diag = True
+                window._poll_device()
+                _, request = submitted[1]
+                context, result = request(None)
+                self.assertEqual(context["channel"], 2)
+                window._on_job_done(0, "diag", (context, result))
+                self.assertIn("H2: P=70%", window.status_program.text())
+                self.assertNotIn("H1: P=", window.status_program.text())
         finally:
             window.link = None
             window.close()

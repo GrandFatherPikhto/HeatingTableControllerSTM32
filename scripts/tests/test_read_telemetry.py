@@ -85,7 +85,7 @@ class ReaderTests(unittest.TestCase):
     def test_invalid_samples(self):
         base = SAMPLE.decode().strip().split(",")
         for index, value in ((0, "-1"), (0, str(2**64)), (2, "2"),
-                             (4, "5"), (5, "3"), (8, "nan"),
+                             (4, "7"), (4, "-1"), (5, "3"), (8, "nan"),
                              (8, "inf"), (8, "-1"), (8, "1024")):
             with self.subTest(index=index, value=value):
                 fields = base.copy()
@@ -94,6 +94,27 @@ class ReaderTests(unittest.TestCase):
                     reader.parse_row(",".join(fields).encode("ascii"))
         with self.assertRaises(ValueError):
             reader.parse_row(b"\xffbad")
+
+    def test_fault_codes_zero_to_six_are_accepted(self):
+        base = SAMPLE.decode().strip().split(",")
+        for code in range(7):
+            with self.subTest(code=code):
+                fields = base.copy()
+                fields[4] = str(code)
+                row = reader.parse_row(",".join(fields).encode("ascii"))
+                self.assertEqual(row[4], str(code))
+
+    def test_fault_5_and_6_reach_csv(self):
+        base = SAMPLE.decode().strip().split(",")
+        chunks = []
+        for code in (5, 6):
+            fields = base.copy()
+            fields[4] = str(code)
+            chunks.append((",".join(fields) + "\r\n").encode("ascii"))
+        count, rows = self.capture([HEADER, *chunks])
+        self.assertEqual(count, 2)
+        self.assertEqual(rows[1][5], "5")
+        self.assertEqual(rows[2][5], "6")
 
     def test_auto_port_selection(self):
         dap = SimpleNamespace(device="/dev/ttyACM0", description="DAPLink CMSIS-DAP",

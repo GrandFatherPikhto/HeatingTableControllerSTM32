@@ -156,6 +156,27 @@ class LinkWorkerTests(unittest.TestCase):
         self.assertEqual(len(samples), 3)
         self.assertEqual(worker._skipped, 0)
 
+    def test_fault_5_and_6_accepted_and_7_skipped(self):
+        worker = LinkWorker("unused", 115200)
+        samples = []
+        worker.sample.connect(samples.append)
+
+        def row(fault: str) -> bytes:
+            values = TELEMETRY.decode().strip().split(",")
+            values[4] = fault
+            return (",".join(values) + "\r\n").encode()
+
+        row5 = row("5")
+        row6 = row("6")
+        worker.consume(row5[:10], None)
+        worker.consume(row5[10:], None)
+        worker.consume(row6, None)
+        worker.consume(row("7"), None)
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(samples[0].values[4], "5")
+        self.assertEqual(samples[1].values[4], "6")
+        self.assertEqual(worker._skipped, 1)
+
     def test_ht1_frame_routes_where_it_is_completed(self):
         worker = LinkWorker("unused", 115200)
         reply = link.frame("HT1 CAPS 77 2 1 50 250 300 2 8 4 12 192 160 1000 10000 63")

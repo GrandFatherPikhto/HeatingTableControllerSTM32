@@ -44,7 +44,7 @@ def parse_row(raw: bytes) -> list[str] | None:
             raise ValueError(f"некорректное число {column}")
         elif column in BOOL_COLUMNS and value not in ("0", "1"):
             raise ValueError(f"некорректный флаг {column}")
-        elif column == "fault" and int(value) > 4:
+        elif column == "fault" and int(value) > 6:
             raise ValueError("неизвестный код ошибки")
         elif column == "fault_channel" and int(value) > 2:
             raise ValueError("неизвестный канал ошибки")

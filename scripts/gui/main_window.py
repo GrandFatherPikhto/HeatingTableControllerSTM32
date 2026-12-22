@@ -51,6 +51,8 @@ class MainWindow(QMainWindow):
         self.device_state: dict = {}
         self.device_status: dict = {}
         self.device_diag: dict = {}
+        self._diag_result_context: dict | None = None
+        self._diag_alt = 0
         self.device_models: dict = {}
         self.event_log: EventLog | None = None
         self._active_bundle: dict | None = None
@@ -312,6 +314,37 @@ class MainWindow(QMainWindow):
     def _active_program(self, slot: int) -> dict | None:
         programs = self._active_programs()
         return programs[slot - 1] if 1 <= slot <= len(programs) else None
+
+    def _diag_channel(self) -> int | None:
+        """The channel DIAG should describe right now, or None while unknown."""
+        if not self._active_ready():
+            return None
+        selected = int(self.device_status.get("selected", 0))
+        if selected:
+            program = self._active_program(selected)
+            return program.get("channel") if program else None
+        channels = self._active_bundle.get("channels") or []
+        enabled = [item["channel"] for item in channels if item.get("enabled")]
+        if len(enabled) == 1:
+            return enabled[0]
+        candidates = enabled or [1, 2]
+        return candidates[getattr(self, "_diag_alt", 0) % len(candidates)]
+
+    def _diag_current(self) -> dict | None:
+        """DIAG result only while it still matches its own context."""
+        diag = self.device_diag
+        context = getattr(self, "_diag_result_context", None)
+        if not diag or not context:
+            return None
+        if self.link is not context.get("link"):
+            return None
+        if context.get("slot") != int(self.device_status.get("selected", 0)):
+            return None
+        if context.get("hash") != self.device_state.get("active_hash"):
+            return None
+        if diag.get("channel") != context.get("channel"):
+            return None
+        return diag
 
     def _slot_for_program(self, program) -> int | None:
         """Map the draft program to the device slot only by exact wire content."""
@@ -811,7 +844,9 @@ class MainWindow(QMainWindow):
             self.device_status = result
             self._update_program_status()
         elif name == "diag":
-            self.device_diag = result
+            context, diag = result
+            self.device_diag = diag
+            self._diag_result_context = context
             self._update_program_status()
         elif name in ("csave", "crestore"):
             self.device_state = result
@@ -944,12 +979,13 @@ class MainWindow(QMainWindow):
         stage = int(state.get("stage", 0))
         explicit_pwm = (program is not None and 1 <= stage <= len(program["steps"])
                         and program["steps"][stage - 1].get("ramp_cutoff_delta_c", 0) > 0)
-        if self.device_diag:
-            text += f", P={self.device_diag.get('power_permille', 0) / 10:.0f}%"
-            peak = self.device_diag.get("coast_peak_c")
+        diag = self._diag_current()
+        if diag:
+            text += f", H{diag.get('channel')}: P={diag.get('power_permille', 0) / 10:.0f}%"
+            peak = diag.get("coast_peak_c")
             if peak is not None and not explicit_pwm:
                 text += f", пик {peak:.1f} °C"
-            if not explicit_pwm and self.device_diag.get("model_enabled") and not self.device_diag.get("model_ready"):
+            if not explicit_pwm and diag.get("model_enabled") and not diag.get("model_ready"):
                 text += ", модель не готова"
         self.status_program.setText(text)
         if self.device_state:
@@ -963,12 +999,24 @@ class MainWindow(QMainWindow):
     def _poll_device(self) -> None:
         if self._closing or self._disconnecting or self.link is None or not self._device_ready or not self.link.idle:
             return
-        channel = 1
-        program = self.editor.current_program()
-        if program is not None:
-            channel = program.channel
         if getattr(self, "_poll_diag", False):
-            self._submit("diag", lambda stream: link.diag(stream, channel))
+            channel = self._diag_channel()
+            if channel is None:
+                self._submit("status", lambda stream: link.status(stream))
+            else:
+                context = {
+                    "channel": channel,
+                    "slot": int(self.device_status.get("selected", 0)),
+                    "hash": self.device_state.get("active_hash"),
+                    "link": self.link,
+                }
+
+                def request(stream, ch=channel, ctx=context):
+                    return ctx, link.diag(stream, ch)
+
+                self._submit("diag", request)
+                if not int(self.device_status.get("selected", 0)):
+                    self._diag_alt = getattr(self, "_diag_alt", 0) + 1
         else:
             self._submit("status", lambda stream: link.status(stream))
         self._poll_diag = not getattr(self, "_poll_diag", False)
