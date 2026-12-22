@@ -42,9 +42,10 @@ static unsigned program_cursor, program_stage;
 static uint32_t program_hold_ms, program_sample_ms;
 static bool program_previous_band;
 static struct {
-    uint32_t window_started;
-    unsigned power_pct;
-    bool initialized, approaching, at_target;
+    uint32_t window_started, integral_sample_ms;
+    unsigned base_power_pct;
+    float integral_pp;
+    bool initialized, approaching, at_target, integral_seen;
 } program_pwm;
 
 enum { STOP_NONE, STOP_LOCAL, STOP_REMOTE, STOP_DONE, STOP_FAULT, STOP_LINK };
@@ -267,7 +268,8 @@ static void start(void)
 
 /* Explicit program stages use the measured temperature and a wall-clock PWM
  * window. Observer resets and missed sensor samples cannot restart the window. */
-static bool program_power_output(unsigned i, const ProgramStep *step, unsigned period_s)
+static bool program_power_output(unsigned i, const ProgramStep *step, unsigned period_s,
+                                 const ControlTuning *tuning)
 {
     int target = step->degrees * 4;
     int cutoff = target - step->ramp_cutoff_delta_c * 4;
@@ -277,21 +279,48 @@ static bool program_power_output(unsigned i, const ProgramStep *step, unsigned p
     if (temperature[i] >= target) program_pwm.at_target = true;
     else if (temperature[i] <= target - HYSTERESIS_QUARTERS) program_pwm.at_target = false;
 
-    unsigned power = program_pwm.at_target ? 0 :
+    unsigned integral_time = tuning_values(tuning)[T_INTEGRAL_TIME];
+    if (!integral_time || !step->approach_power_pct) program_pwm.integral_pp = 0;
+    /* Use sensor timestamps, independent of observer resets and foreground speed.
+     * One degree of error for integral_time seconds changes power by one point.
+     * Clamping the stored correction prevents windup and allows prompt unwinding. */
+    uint32_t sample_ms = trend_sample_ms[i];
+    uint32_t dt = sample_ms - program_pwm.integral_sample_ms;
+    if (!program_pwm.integral_seen || dt) {
+        bool fresh = program_pwm.integral_seen && dt <= 1000;
+        program_pwm.integral_sample_ms = sample_ms;
+        program_pwm.integral_seen = true;
+        int error = target - temperature[i];
+        if (fresh && integral_time && step->approach_power_pct && program_pwm.approaching
+                && error >= -20 && error <= 20) {
+            float correction = program_pwm.integral_pp + (float)error * dt / (4000.0f * integral_time);
+            float lower = step->approach_power_pct < 10 ? -(float)step->approach_power_pct : -10;
+            unsigned room = step->max_power_pct - step->approach_power_pct;
+            float upper = room < 10 ? (float)room : 10;
+            program_pwm.integral_pp = correction < lower ? lower : correction > upper ? upper : correction;
+        }
+    }
+
+    unsigned base_power = program_pwm.at_target ? 0 :
         program_pwm.approaching ? step->approach_power_pct : step->max_power_pct;
+    unsigned power = base_power * 10;
+    if (program_pwm.approaching && !program_pwm.at_target && step->approach_power_pct)
+        power = (unsigned)((step->approach_power_pct + program_pwm.integral_pp) * 10 + .5f);
     uint32_t now = HAL_GetTick();
     uint32_t period = period_s * 1000U;
-    if (!program_pwm.initialized || power != program_pwm.power_pct) {
+    /* Only a ramp/approach/target transition restarts the off-first window.
+     * Integral duty adjustments keep its phase, even if they occur every sample. */
+    if (!program_pwm.initialized || base_power != program_pwm.base_power_pct) {
         program_pwm.window_started = now;
-        program_pwm.power_pct = power;
+        program_pwm.base_power_pct = base_power;
         program_pwm.initialized = true;
     }
     uint32_t position = (now - program_pwm.window_started) % period;
     program_pwm.window_started = now - position;
-    model_states[i].power_permille = power * 10;
+    model_states[i].power_permille = power;
     model_states[i].approaching = program_pwm.approaching;
     /* Start the reduced-power window with its off interval at the cutoff. */
-    return position >= period * (100 - power) / 100;
+    return position >= period * (1000 - power) / 1000;
 }
 
 static void regulate(void)
@@ -320,7 +349,7 @@ static void regulate(void)
         const HeatingProgram *p = selected_program();
         const ProgramStep *step = p ? program_step(&program_bank, p, program_stage) : NULL;
         if (step && step->ramp_cutoff_delta_c) {
-            set_output(i, program_power_output(i, step, config.pwm_period_s));
+            set_output(i, program_power_output(i, step, config.pwm_period_s, &p->tuning));
             continue;
         }
         int target = config.degrees * 4;

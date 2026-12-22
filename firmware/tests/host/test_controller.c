@@ -703,6 +703,161 @@ static void test_temperature_tuning(void)
     record[2]=WORDS+1; assert(!decode(record,h,&sound,&data,models,&decoded));
 }
 
+static void integral_test_start(unsigned approach, unsigned maximum, unsigned seconds)
+{
+    program_bank = (ProgramBank){0};
+    program_bank.count = program_bank.selected = 1;
+    seed_program(&program_bank, 0, "Integral80", 1);
+    program_bank.steps[0] = (ProgramStep){80, 0, maximum, 40, approach, 100};
+    HeatingProgram *p = &program_bank.items[0];
+    memcpy(p->tuning.value, tuning_values(NULL), sizeof p->tuning.value);
+    p->tuning.value[T_INTEGRAL_TIME] = seconds;
+    models[0] = test_model();
+    models[0].value[M_MIN_TARGET] = MIN_TARGET * 4;
+    model_states[0] = (ModelState){0};
+    fault = NO_FAULT; lcd_ok = true; test_clock_ms = 1000;
+    temperature[0] = 78 * 4; trend_sample_ms[0] = test_clock_ms;
+    start(); regulate();
+    assert(running && program_pwm.integral_pp == 0);
+}
+
+static void integral_test_sample(int quarters, uint32_t dt)
+{
+    test_clock_ms += dt;
+    temperature[0] = quarters;
+    update_trend(0, test_clock_ms);
+    regulate();
+}
+
+static void test_program_integral(void)
+{
+    /* A two-degree underheat for 150 s at Ti=300 adds one percentage point. */
+    integral_test_start(30, 100, 300);
+    for (unsigned n = 0; n < 150; ++n) integral_test_sample(78 * 4, 1000);
+    assert(program_pwm.integral_pp > .99f && program_pwm.integral_pp < 1.01f);
+    assert(model_states[0].power_permille == 310);
+    float correction = program_pwm.integral_pp;
+    /* Foreground calls, stale measurements, and observer resets add no integral. */
+    for (unsigned n = 0; n < 1000; ++n) {
+        ++test_clock_ms;
+        if (n % 10 == 0) model_control_reset(&model_states[0]);
+        regulate();
+    }
+    assert(program_pwm.integral_pp == correction);
+    integral_test_sample(78 * 4, 2000); /* Gap > 1 s is not integrated. */
+    assert(program_pwm.integral_pp == correction);
+    integral_test_sample(70 * 4, 250); /* Outside the five-degree band. */
+    assert(program_pwm.integral_pp == correction);
+    integral_test_sample(81 * 4, 1000); /* Overheat unwinds even with output off. */
+    assert(program_pwm.integral_pp < correction && !energized[0]);
+
+    /* Integrator saturates at +10 points, then immediately responds to reversal. */
+    integral_test_start(30, 100, 1);
+    for (unsigned n = 0; n < 50; ++n) integral_test_sample(78 * 4, 1000);
+    assert(program_pwm.integral_pp == 10 && model_states[0].power_permille == 400);
+    integral_test_sample(81 * 4, 1000);
+    assert(program_pwm.integral_pp == 9);
+    for (unsigned n = 0; n < 50; ++n) integral_test_sample(81 * 4, 1000);
+    assert(program_pwm.integral_pp == -10 && !energized[0]);
+    integral_test_sample(78 * 4, 1000);
+    assert(program_pwm.integral_pp == -8 && model_states[0].power_permille == 220);
+
+    /* Both physical power bounds constrain the stored integral, without windup. */
+    integral_test_start(28, 30, 1);
+    for (unsigned n = 0; n < 20; ++n) integral_test_sample(78 * 4, 1000);
+    assert(program_pwm.integral_pp == 2 && model_states[0].power_permille == 300);
+    integral_test_sample(81 * 4, 1000); assert(program_pwm.integral_pp == 1);
+    integral_test_start(3, 100, 1);
+    for (unsigned n = 0; n < 20; ++n) integral_test_sample(81 * 4, 1000);
+    assert(program_pwm.integral_pp == -3);
+    integral_test_sample(78 * 4, 1000);
+    assert(program_pwm.integral_pp == -1 && model_states[0].power_permille == 20);
+
+    /* Explicit zero approach remains off; Ti=0 reproduces fixed duty exactly. */
+    integral_test_start(0, 100, 1);
+    for (unsigned n = 0; n < 20; ++n) integral_test_sample(78 * 4, 1000);
+    assert(!program_pwm.integral_pp && !energized[0]);
+    integral_test_start(30, 100, 0);
+    unsigned on_ms = 0;
+    for (unsigned n = 0; n < 10000; ++n) {
+        if (n % 250 == 0) integral_test_sample(78 * 4, 1);
+        else { ++test_clock_ms; regulate(); }
+        on_ms += energized[0];
+    }
+    assert(on_ms == 3000 && !program_pwm.integral_pp);
+
+    /* Changing the duty every sample must never restart the PWM off interval. */
+    integral_test_start(30, 100, 1);
+    on_ms = 0;
+    for (unsigned n = 0; n < 4000; ++n) {
+        ++test_clock_ms;
+        if (n % 250 == 0) update_trend(0, test_clock_ms);
+        regulate();
+        assert((program_pwm.window_started - 1000) % 2000 == 0);
+        on_ms += energized[0];
+    }
+    assert(on_ms > 1200 && on_ms < 1600);
+
+    /* Ramp power is untouched by a learned approach correction. */
+    integral_test_sample(30 * 4, 250);
+    assert(model_states[0].power_permille == 1000 && energized[0]);
+    assert(program_pwm.integral_pp > 0);
+    /* A stage transition, a fault and a new start each discard learned power. */
+    program_bank.items[0].step_count = 2;
+    program_bank.used_steps = 2;
+    program_bank.steps[1] = program_bank.steps[0];
+    program_bank.steps[0].minutes = 1;
+    program_hold_ms = 60000;
+    program_tick(test_clock_ms);
+    assert(program_stage == 1 && !program_pwm.integral_pp && !program_pwm.integral_seen);
+    integral_test_sample(78 * 4, 250);
+    integral_test_sample(78 * 4, 250);
+    assert(program_pwm.integral_pp > 0);
+    integral_test_sample(100 * 4, 250);
+    assert(fault == OVERHEAT && !running && !energized[0] && !energized[1]
+           && !program_pwm.integral_pp);
+    fault = NO_FAULT; temperature[0] = 78 * 4;
+    start(); assert(running && !program_pwm.integral_pp);
+    stop(); assert(!program_pwm.integral_pp);
+    memset(&program_bank, 0, sizeof program_bank);
+    memset(models, 0, sizeof models);
+}
+
+static float integral_closed_loop(unsigned seconds, float *peak)
+{
+    /* A first-order plate requiring 60% at 80 C; the saved approach is 58%.
+     * Exercise real output pulses and sampled readings, not an averaged duty. */
+    integral_test_start(58, 100, seconds);
+    float disk = 20, sum = 0;
+    *peak = disk;
+    for (unsigned tick = 0; tick < 400000; ++tick) {
+        test_clock_ms += 10;
+        if (tick % 25 == 0) {
+            temperature[0] = (int)(disk * 4 + .5f);
+            update_trend(0, test_clock_ms);
+        }
+        regulate();
+        assert(running && fault == NO_FAULT);
+        disk += (100 * energized[0] - (disk - 20)) * .01f / 200;
+        if (disk > *peak) *peak = disk;
+        if (tick >= 340000) sum += disk;
+    }
+    stop();
+    memset(&program_bank, 0, sizeof program_bank);
+    memset(models, 0, sizeof models);
+    return sum / 60000;
+}
+
+static void test_program_integral_closed_loop(void)
+{
+    float peak_off, peak_on;
+    float fixed = integral_closed_loop(0, &peak_off);
+    float corrected = integral_closed_loop(300, &peak_on);
+    printf("Stage PWM integral: fixed=%.2f C, Ti=300=%.2f C, peaks=%.2f/%.2f C\n",
+           fixed, corrected, peak_off, peak_on);
+    assert(corrected > fixed + .5f && corrected < 80.1f && peak_on < 81);
+}
+
 static void encoder_cycle(int direction)
 {
     static const unsigned forward[] = {2, 0, 1, 3};
@@ -903,5 +1058,7 @@ int main(int argc, char **argv)
     test_encoder();
     test_home_temperature();
     test_start_beeps();
+    test_program_integral();
+    test_program_integral_closed_loop();
     puts("PASS: packed settings v11, temperature ramp/approach/reheat, programs/stage timing, full bundles/RAM/replay/lease/diagnostics, PWM periods, torn writes, model protocol/control, menu, CSV, 300 C trip, CRC, upload, busy, flash failure, queued encoder/bounce/foreground stalls");
 }

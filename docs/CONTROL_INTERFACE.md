@@ -53,6 +53,13 @@ Stage fields: target_c=50–250 °C, hold_min=0–999 (0 is indefinite and allow
 
 Program fields: channel=1/2, pwm_period_s=1–10, heater_response_s=5–120 (default 15, inner controller response time), integral_time_s=0–3600 (default 300; 0 disables and resets correction), coast_quarters=0–40 quarter degrees Celsius (default 8, called coast_allowance_c in °C in TOML/GUI). The physical model is shared by all programs on a channel. Library validation requires enabled valid models for the channels in use. Manual uses the original settings. Changing stages resets the controller while retaining the stored-heat estimate. The active stage trip_c is an absolute measured-temperature limit, greater than its target and at most 300 °C (default 300). LCD/sensor checks and STOP remain active.
 
+For a nonzero cutoff delta, `integral_time_s` also adjusts approach power using
+fresh measurements within ±5 °C of target. A 1 °C error sustained for this time
+changes duty by one percentage point. Correction is clamped to ±10 points and
+total power to 0 through ramp power, and resets on stop or stage change. Zero
+approach power remains off. Integral adjustments retain the PWM window phase.
+`heater_response_s` and `coast_quarters` apply only to zero-delta model mode.
+
 ## Reading, selecting and saving
 
 ```text

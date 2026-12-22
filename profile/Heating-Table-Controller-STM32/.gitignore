@@ -1,0 +1,7 @@
+# KiCadStamp profile: generated files
+/logs/
+/operational/
+/.history/
+*.bak
+*.bak.*
+.*.tmp

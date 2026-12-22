@@ -20,6 +20,16 @@ Raw measurements determine fault shutdowns. Sensor failure, reaching the active 
 
 ## TOML
 
+With a nonzero cutoff delta, `programs.control.integral_time_s` enables slow
+approach-power adjustment using fresh measurements within ±5 °C of target.
+A 1 °C error sustained for this time changes power by one percentage point.
+Correction is limited to ±10 percentage points, and total power to 0 through
+ramp power, without integrator windup beyond these limits. Zero approach power
+keeps output off. A zero integral time disables and clears correction. Stopping
+or changing stages also clears it. Ramp behavior, PWM period, target shutoff,
+reheating 2 °C below target, and the emergency threshold remain in effect.
+Integral duty adjustments preserve the PWM window phase.
+
 ```toml
 [[programs]]
 name = "Metall160"

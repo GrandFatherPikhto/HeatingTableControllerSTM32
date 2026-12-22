@@ -321,6 +321,17 @@ Each stage row contains target, hold, ramp power, ramp cutoff delta, approach po
 
 The channel, PWM period, inner regulator response time, integral correction and predicted peak allowance belong to the program. The thermal model is shared per channel and is opened using a separate button. Its physical coefficients are saved in TOML.
 
+The integral-time field above the stage table also applies to nonzero cutoff
+deltas. In that mode, approach power is the nominal duty: fresh readings within
+±5 °C of target gradually adjust it by up to ±10 percentage points, bounded by
+0 and ramp power. A 1 °C error sustained for `integral_time_s` seconds changes
+power by one percentage point. The default is 300 seconds; zero disables and
+clears correction, preserving fixed approach power. Zero approach power keeps
+output off. Stopping or changing stages clears the learned correction. Inner
+regulator response and predicted peak allowance apply only to model mode
+(zero cutoff delta). Target shutoff and reheating 2 °C below target remain in
+effect in cutoff mode.
+
 The editor counter shows the size of the complete binary configuration and available memory. The size in bytes is 130 + 26 × program count + 10 × total stage count, already including overhead, two models and channel settings. Connected capacity comes from CAPS. When offline, the file schema's budget is used. A new program/stage is rejected if there is insufficient space, and the controller independently verifies the same budget. The shared budget replaces fixed independent 8 × 4 quotas. Programs with many stages use individual CSTEP frames.
 
 After stopping, edit the draft, choose File → Save settings to preserve the TOML, use Apply in RAM or Save all profiles to flash, then Start selected. Start can also upload an edited configuration to RAM automatically. Applied settings are included in the CRC32 and in the TOML snapshot alongside CSV. Saving TOML and saving flash are separate actions.
